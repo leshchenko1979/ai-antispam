@@ -213,10 +213,13 @@ async def handle_spam_ignore_callback(callback: CallbackQuery) -> str:
 
         admin = await get_admin(admin_id)
         lang = resolve_lang(callback.from_user, admin)
-        with contextlib.suppress(Exception):
-            await callback.answer(
-                f"✅ {t(lang, 'callback.safe_added')}", show_alert=False
-            )
+        # Ack bare, BEFORE any network work (#166). This used to answer with a
+        # green "✅ Message added as safe example" here — before the unban had
+        # even been attempted. When the unban then failed, the admin had already
+        # been told it worked and got a red error popup on top: two answers for
+        # one press, the first one a lie. Outcome feedback is now conveyed once,
+        # via the notification-message edit, once the work is actually done.
+        await _answer_safe(callback)
         parts = callback.data.split(":")
         if len(parts) < 2:
             return "callback_invalid_data_format"
@@ -236,42 +239,86 @@ async def handle_spam_ignore_callback(callback: CallbackQuery) -> str:
         message_text = (
             getattr(message, "html_text", None) or message.text or message.caption or ""
         )
-        updated_message_text = (
-            f"{message_text}\n\n✅ <b>{t(lang, 'callback.safe_added')}</b>"
-        )
-
+        # The notification line is composed AFTER the legs run, so it can report
+        # what actually happened rather than what was hoped for (#166).
         if row and "chat_id" in row:
             group_id = row["chat_id"]
             effective_user_id = row["effective_user_id"]
 
-            async with asyncio.TaskGroup() as tg:
-                if effective_user_id < 0:
-                    tg.create_task(
-                        bot.unban_chat_sender_chat(
-                            group_id, sender_chat_id=effective_user_id
-                        )
+            # Each leg runs independently (#166). This was an asyncio.TaskGroup,
+            # which is all-or-nothing: one transient ConnectionResetError on the
+            # unban leg cancelled the notification edit and raised an
+            # ExceptionGroup, so the admin got a green ✅ toast followed by a red
+            # error for an operation that had actually succeeded — Telegram had
+            # processed the unban before the connection died, and both DB legs
+            # had already completed.
+            #
+            # A failed leg must never sink the others, and a partial success must
+            # not be reported to the admin as a total failure. Failures are
+            # logged per-leg so they stay greppable without lying in the UI.
+            probation_min = int(
+                load_config().get("spam", {}).get("probation_min_events", 3)
+            )
+            outcomes: dict[str, BaseException | None] = {}
+
+            async def _leg(name: str, coro: object) -> None:
+                try:
+                    await coro  # type: ignore[misc]
+                    outcomes[name] = None
+                except Exception as e:  # noqa: BLE001 — one leg must not sink the rest
+                    outcomes[name] = e
+                    logger.warning(
+                        "mark_as_not_spam: %s leg failed for chat=%s user=%s: %s",
+                        name,
+                        group_id,
+                        effective_user_id,
+                        e,
+                        extra={"pending_id": pending_id},
                     )
-                else:
-                    tg.create_task(
-                        bot.unban_chat_member(
-                            group_id, effective_user_id, only_if_banned=True
-                        )
+
+            await asyncio.gather(
+                _leg(
+                    "unban",
+                    bot.unban_chat_sender_chat(
+                        group_id, sender_chat_id=effective_user_id
                     )
-                tg.create_task(add_member(group_id, effective_user_id))
-                probation_min = int(
-                    load_config().get("spam", {}).get("probation_min_events", 3)
+                    if effective_user_id < 0
+                    else bot.unban_chat_member(
+                        group_id, effective_user_id, only_if_banned=True
+                    ),
+                ),
+                _leg("add_member", add_member(group_id, effective_user_id)),
+                _leg(
+                    "moderation_events",
+                    set_moderation_events(group_id, effective_user_id, probation_min),
+                ),
+            )
+
+            failed = sorted(k for k, v in outcomes.items() if v is not None)
+            if failed:
+                logger.warning(
+                    "mark_as_not_spam: pending %s completed with failed leg(s): %s",
+                    pending_id,
+                    ", ".join(failed),
+                    extra={"pending_id": pending_id, "failed_legs": failed},
                 )
-                tg.create_task(
-                    set_moderation_events(group_id, effective_user_id, probation_min)
-                )
-                tg.create_task(
-                    bot.edit_message_text(
-                        chat_id=callback.message.chat.id,
-                        message_id=callback.message.message_id,
-                        text=updated_message_text,
-                        parse_mode="HTML",
-                        reply_markup=None,
-                    )
+
+            # The edit runs LAST, outside the gather, so it can state the real
+            # outcome. The unban is the only leg whose failure the admin must be
+            # told about: the DB legs are bookkeeping and their failure is logged.
+            unban_failed = outcomes.get("unban") is not None
+            outcome_line = (
+                f"⚠️ <b>{t(lang, 'callback.error_generic')}</b>"
+                if unban_failed
+                else f"✅ <b>{t(lang, 'callback.safe_added')}</b>"
+            )
+            with contextlib.suppress(Exception):
+                await bot.edit_message_text(
+                    chat_id=callback.message.chat.id,
+                    message_id=callback.message.message_id,
+                    text=f"{message_text}\n\n{outcome_line}",
+                    parse_mode="HTML",
+                    reply_markup=None,
                 )
         else:
             if row is None:
@@ -301,7 +348,10 @@ async def handle_spam_ignore_callback(callback: CallbackQuery) -> str:
                 await bot.edit_message_text(
                     chat_id=callback.message.chat.id,
                     message_id=callback.message.message_id,
-                    text=updated_message_text,
+                    text=(
+                        f"{message_text}\n\n"
+                        f"✅ <b>{t(lang, 'callback.safe_added')}</b>"
+                    ),
                     parse_mode="HTML",
                     reply_markup=None,
                 )
