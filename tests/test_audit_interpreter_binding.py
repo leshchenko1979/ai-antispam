@@ -89,26 +89,51 @@ def test_arm_a_header_names_interpreter_version() -> None:
 
 
 
-OVERRIDE_CANDIDATE = "/root/ai-antispam/.venv/bin/python"
+def _make_override_candidate(directory: Path) -> Path:
+    """A DISTINCT, working interpreter path for the override arm, valid on any host.
+
+    The override used to be the literal `/root/ai-antispam/.venv/bin/python`, which
+    exists only on the production host. `resolve_gate_python` PROBES each candidate by
+    running it, so on CI that path raised ENOENT, was correctly rejected, and resolution
+    fell through to the pinned path and then `sys.executable` -- behaving exactly as
+    `test_arm_b2_bogus_override_falls_through_and_is_named` requires. The CODE was
+    right; this arm asserted a host fact. It red-ed every deploy from 2026-11-27 through
+    2026-12-01 (runs 46035038131, 46371236341, 46710473212).
+
+    The fix is a shim, and "just use any path that exists" would be wrong: the candidate
+    must differ from BOTH `GATE_PYTHON_PINNED` and `sys.executable`, or an override that
+    was ignored entirely would still resolve to the same answer and the arm would go
+    vacuous. The shim execs this test's own interpreter, so it satisfies the import probe
+    by construction and can only be reached through the override slot.
+    """
+    shim = Path(directory) / "override-python"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    return shim
 
 
-def test_arm_b_override_beats_pinned_and_ambient() -> None:
+def test_arm_b_override_beats_pinned_and_ambient(tmp_path: Path) -> None:
     """The explicit override wins over the pinned path, and it is a DIFFERENT path.
 
     The discriminator matters: an override equal to the pinned path proves nothing,
     because the pin would have produced the same answer.
     """
+    candidate = str(_make_override_candidate(tmp_path))
     mod = _load_audit()
     prior = os.environ.get("AUDIT_GATE_PYTHON")
     try:
-        os.environ["AUDIT_GATE_PYTHON"] = OVERRIDE_CANDIDATE
+        os.environ["AUDIT_GATE_PYTHON"] = candidate
         _reset_cache(mod)
         chosen, _causes = mod.resolve_gate_python()
-        assert chosen == OVERRIDE_CANDIDATE, (
-            f"AUDIT_GATE_PYTHON must win; resolved {chosen!r}, expected {OVERRIDE_CANDIDATE!r}"
+        assert chosen == candidate, (
+            f"AUDIT_GATE_PYTHON must win; resolved {chosen!r}, expected {candidate!r}"
         )
-        assert chosen != mod.GATE_PYTHON_PINNED, (
+        assert candidate != mod.GATE_PYTHON_PINNED, (
             "override equals the pinned path -- this arm cannot discriminate"
+        )
+        assert candidate != sys.executable, (
+            "override equals sys.executable -- fall-through would resolve here anyway, "
+            "so this arm could not tell an honoured override from an ignored one"
         )
     finally:
         if prior is None:
