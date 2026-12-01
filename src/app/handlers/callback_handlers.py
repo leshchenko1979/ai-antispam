@@ -2,7 +2,9 @@ import asyncio
 import contextlib
 import html
 import logging
+from collections.abc import Awaitable
 from datetime import UTC, datetime
+from typing import Any
 
 from aiogram import F, types
 from aiogram.exceptions import TelegramBadRequest
@@ -261,9 +263,9 @@ async def handle_spam_ignore_callback(callback: CallbackQuery) -> str:
             )
             outcomes: dict[str, BaseException | None] = {}
 
-            async def _leg(name: str, coro: object) -> None:
+            async def _leg(name: str, coro: Awaitable[Any]) -> None:
                 try:
-                    await coro  # type: ignore[misc]
+                    await coro
                     outcomes[name] = None
                 except Exception as e:  # noqa: BLE001 — one leg must not sink the rest
                     outcomes[name] = e
