@@ -26,7 +26,7 @@ from .background_jobs import (
     stale_pending_reaper_loop,
 )
 from .bot_commands import setup_bot_commands
-from .common.bot import bot
+from .common.bot import bot, setup_session_retry
 from .common.llm_budget import WEBHOOK_RESERVE_SECONDS, validate_llm_config
 from .common.mcp_client import close_mcp_http_client
 from .common.telegram_errors import is_webhook_retryable
@@ -366,6 +366,12 @@ async def _on_startup_ensure_trust_tables(app: web.Application) -> None:
 
 async def _on_startup_setup_bot(app: web.Application) -> None:
     """Register logging loop, bot command menus, and webhook."""
+    # Layer-1 transport retry (#167). Must run BEFORE the webhook is set: every
+    # bot.* call in production goes through this session, so registering it here
+    # makes the documented "covers all bot.* calls" claim true. It was dead from
+    # the commit that introduced it until 2026-12-01 — never remove this call
+    # without also deleting the CLAUDE.md paragraph that documents it.
+    setup_session_retry(bot)
     register_telegram_logging_loop(asyncio.get_running_loop())
     await setup_bot_commands(bot)
     try:
