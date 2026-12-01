@@ -26,12 +26,16 @@ WHY THIS GATE EXISTS, and why a prose check alone would not do:
    verbatim, must FAIL the predicate. A predicate that cannot reject the old text is not
    testing the branch.
 3. The load-bearing claim -- that a held leg and a scorecard cannot be pushed apart -- is
-   BEHAVIOUR, so arm (e) builds a throwaway two-remote sandbox and proves it: after a push
-   of the scorecard commit, the held commit is on the remote too. That is the fact the
+   BEHAVIOUR, so arm (e) builds a throwaway sandbox with a bare remote and proves it: after a
+   push of the scorecard commit, the held commit is on the remote too. That is the fact the
    procedure exists to route around, and it is not something prose can assert into truth.
 
-The sandbox is a `mktemp -d` tree with two bare remotes; nothing here touches a real remote,
-the live ledger, or the working tree.
+The sandbox is a `mktemp -d` tree with one bare remote; nothing here touches a real remote,
+the live ledger, or the working tree. It carried a SECOND bare remote named `alexey` until
+2026-11-29, when the live `alexey` remote was removed from this clone by owner order (the
+`alexeyleshchenko` account was retired 2026-10-04). No arm ever asserted against it -- both
+assertions read `origin` -- so it was vestigial, and it is gone rather than kept as a name
+no surface may use again.
 
 Run:  python3 -m pytest tests/test_self_audit_push_gate.py -q
 Exit: 0 all arms pass, 1 an arm failed.
@@ -84,7 +88,7 @@ def _predicate(step_text: str) -> tuple[bool, list[str]]:
     if not COUNT_READ.search(step_text):
         problems.append("step 3 does not name the ahead-count read (rev-list --count origin/main..HEAD)")
     if not LEVEL_ARM.search(step_text):
-        problems.append("step 3 has no `0 ahead` arm that pushes both remotes")
+        problems.append("step 3 has no `0 ahead` arm that pushes")
     if not HELD_ARM.search(step_text):
         problems.append("step 3 has no `> 0 ahead` arm that refuses the push")
     if not DISPOSITION.search(step_text):
@@ -146,7 +150,7 @@ def _git(*args: str, cwd: Path) -> subprocess.CompletedProcess:
 def sandbox():
     root = Path(tempfile.mkdtemp(prefix="pushgate-"))
     try:
-        for name in ("origin.git", "alexey.git"):
+        for name in ("origin.git",):
             subprocess.run(["git", "init", "--bare", "-q", str(root / name)], check=True)
             subprocess.run(["git", "--git-dir", str(root / name), "symbolic-ref", "HEAD",
                             "refs/heads/main"], check=True)
@@ -154,12 +158,10 @@ def sandbox():
         subprocess.run(["git", "clone", "-q", str(root / "origin.git"), str(work)], check=True,
                        capture_output=True)
         _git("checkout", "-q", "-b", "main", cwd=work)
-        _git("remote", "add", "alexey", str(root / "alexey.git"), cwd=work)
         (work / "base.txt").write_text("base\n")
         _git("add", "base.txt", cwd=work)
         _git("commit", "-qm", "base", cwd=work)
         _git("push", "-q", "origin", "main", cwd=work)
-        _git("push", "-q", "alexey", "main", cwd=work)
         _git("fetch", "-q", "origin", cwd=work)
         yield root, work
     finally:

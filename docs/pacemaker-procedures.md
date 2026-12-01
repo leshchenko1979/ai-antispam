@@ -111,7 +111,7 @@ Report it verbatim. Field guide: `all= / decided / failed` is the RETAINED windo
    git -C /root/ai-antispam rev-list --count origin/main..HEAD
    ```
 
-   - **`0` ahead** → `git push alexey main` and `git push origin main`, as before.
+   - **`0` ahead** → `git push origin main`. **`origin` is the ONLY remote** — the `alexey` remote was removed 2026-11-29 by owner order (the `alexeyleshchenko` account was retired 2026-10-04), so a step naming it now fails with `fatal: 'alexey' does not appear to be a git repository`. The ahead-count read above is unchanged and still gates this arm.
    - **`> 0` ahead** → **do NOT push.** Those commits are someone else's held work (a leg awaiting an owner gate, or a peer lane's unpushed commits), and a cron run has no knob that publishes one without the other. Leave the scorecard committed, the tree clean, and carry the count into step 4.
 
    Board #135, measured 2026-11-08: **19** commits ahead of `origin/main` and **25** of `alexey`, every one of them the owner-gated #130 roster leg. The unconditional push would have published a leg the owner had not released. The 2026-11-07 run hit the same wall and recorded it **only in a chat message** — 0 hits for "push" in its own scorecard, no board item — so the finding had to be re-derived from scratch a day later. That is the #547 class: a finding that lives in one chat line is un-aged, un-paged and invisible to the digest.
