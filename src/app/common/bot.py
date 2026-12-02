@@ -74,23 +74,6 @@ def setup_session_retry(bot: Bot) -> None:
         len(registered),
     )
 
-    # Self-check (#167): this function existed for months without ever being
-    # called, so every bot.* call ran with ZERO retries while CLAUDE.md
-    # documented "Layer 1 — covers all bot.* calls automatically". A
-    # registration that silently no-ops is exactly that failure mode, so fail
-    # loudly at the point of registration rather than trusting the decorator.
-    registered = getattr(bot.session.middleware, "_middlewares", ())
-    if not registered:
-        msg = (
-            "setup_session_retry: middleware registration did not take effect "
-            "(bot.session.middleware._middlewares is empty)"
-        )
-        raise RuntimeError(msg)
-    logger.info(
-        "Session retry middleware registered (%d middleware, 4 attempts max)",
-        len(registered),
-    )
-
 
 # Admin chat ID is now loaded from config.yaml
 
