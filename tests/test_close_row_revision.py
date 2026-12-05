@@ -660,6 +660,65 @@ def test_live_close_rows_declare_the_revision_they_measured() -> None:
         f"named above"
     )
 
+def test_probe_the_LIVE_pass_DEPENDS_on_the_map_and_NOT_on_the_population() -> None:
+    """THE NEUTER, over the LIVE population — because a green run alone proves nothing here.
+
+    `main()` returns on `fail` BEFORE it prints `prints`, so a foreign-namespace line is
+    SUPPRESSED while the gate is red and appears only once the row classifies. That makes a
+    green run self-corroborating: the row could have been RESCUED by the declared map, or it
+    could have LEFT the population, and both read as green.
+
+    So the live population is judged twice over the SAME rows, changing ONE thing — the map.
+    The discriminating assertions are that `checked` is IDENTICAL in both arms (nothing left
+    the population) and that every row the map RESCUED is a row the empty map CONDEMNS.
+
+    Nothing here names a row: the population and the rescued rows are derived from the tree
+    under judgement, so this probe holds in any factory that declares a sibling — and a
+    factory that declares none skips it rather than failing, because the arm it proves
+    cannot exist there.
+    """
+    boundary, _boundary_text, rows = boundary_and_rows(REPO, INVARIANT_KEY)
+    population = [
+        row for row in post_boundary_rows(rows, boundary, "close")
+        if _is_service_board_subject(row.get("subject"))
+    ]
+    repo_map, map_problems = load_repo_map(REPO / REPO_MAP_REL)
+    assert map_problems == [], map_problems
+    if not repo_map:
+        pytest.skip(f"{REPO_MAP_REL} declares no sibling in this tree, so there is no "
+                    f"cross-repo arm for this probe to neuter")
+
+    rescued, checked_with, _, prints = close_row_revision_existence_problems(
+        population, REPO, set(), repo_map
+    )
+    condemned, checked_without, _, _ = close_row_revision_existence_problems(
+        population, REPO, set(), {}
+    )
+
+    # ONE population: the two arms examined the same rows, so the verdict difference cannot
+    # be the row leaving the population.
+    assert checked_with == checked_without > 0, (
+        checked_with, checked_without, len(population))
+
+    foreign = [line for line in prints if line.startswith(FOREIGN_NAMESPACE_MARKER)]
+    if not foreign:
+        pytest.skip("no live row resolves in a declared sibling, so the map is not "
+                    "exercised and this neuter would prove nothing")
+
+    # EVERY rescued row is a condemned row once the map is empty — same row, same code, one
+    # declaration changed. This is the half that separates a real rescue from a row that
+    # quietly left the population.
+    rescued_ns = set(re.findall(r"\bn=\d+\b", " ".join(foreign)))
+    condemned_ns = set(re.findall(r"\bn=\d+\b", " ".join(condemned)))
+    assert rescued_ns <= condemned_ns, (
+        f"the rows the map RESCUED ({sorted(rescued_ns)}) are not the rows an empty map "
+        f"CONDEMNS ({sorted(condemned_ns)}), so the green does not come from the map lookup"
+    )
+
+    # And the rescue is STRICTLY an improvement: the empty map has at least one problem the
+    # declared map does not, which is the row the map resolved.
+    assert len(condemned) > len(rescued), (len(rescued), len(condemned))
+
 # --- probes: the tree the gate runs in, then the predicate it applies --------------
 
 def _close(n: int, ts: str, detail: str) -> dict:
