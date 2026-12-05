@@ -445,6 +445,16 @@ def close_row_revision_existence_problems(
             continue
         if _resolves(sha, repo):
             continue
+        # A declared sibling whose CHECKOUT IS ABSENT cannot judge this row, and an
+        # instrument that cannot see must not return a verdict. CI runners carry no
+        # sibling checkout, so failing here would recreate #173 one surface over: green
+        # on the host, red in CI, deploys blocked either way. The row is PRINTED as
+        # not-judged rather than passed (a silent pass would be the vacuous shape) and
+        # rather than failed (which would condemn it on an absent instrument).
+        absent = sorted(
+            name for name, path in repo_map.items()
+            if not (Path(path) / ".git").exists()
+        )
         sibling = next(
             (name for name, path in sorted(repo_map.items())
              if _resolves(sha, Path(path))),
@@ -456,6 +466,16 @@ def close_row_revision_existence_problems(
                 f"receipts live in another repository: {REVISION_KEY}{sha} does not "
                 f"resolve here but DOES resolve in the declared sibling "
                 f"{sibling} ({repo_map[sibling]}), so the existence leg judges it there"
+            )
+            continue
+        if absent:
+            prints.append(
+                f"{FOREIGN_NAMESPACE_MARKER} n={n} subject={row.get('subject')!r} -- its "
+                f"receipts live in another repository: {REVISION_KEY}{sha} does not "
+                f"resolve here, and {len(absent)} declared sibling checkout(s) "
+                f"({', '.join(absent)}) are ABSENT on this host, so this row is NOT "
+                f"JUDGED here — a checkout that is not present cannot condemn a revision "
+                f"it was never able to read"
             )
             continue
         problems.append(
@@ -1386,6 +1406,39 @@ def test_probe_a_legacy_bare_row_resolving_in_a_sibling_is_PRINTED_not_failed(
 
     # The OTHER direction, on the same population: with no map the row resolves NOWHERE
     # and fails as it always did. Auto-classification must not become a general amnesty.
+    problems, _, _, prints = close_row_revision_existence_problems([row], REPO, set(), {})
+    assert problems and "does not resolve" in problems[0], problems
+    assert prints == [], prints
+
+def test_probe_a_bare_row_whose_declared_sibling_checkout_is_ABSENT_is_PRINTED_not_judged(
+    tmp_path: Path,
+) -> None:
+    """A checkout that is not present cannot condemn a revision it was never able to read.
+
+    CI runners carry no sibling checkout, so a `sibling is None` failure here would
+    recreate #173 one surface over: green on the host (the checkout is there), red in CI
+    (it is not), deploys blocked either way. So an ABSENT declared sibling PRINTS the row
+    as not-judged. It is never a silent PASS -- a pass would be the vacuous shape this
+    repo forbids -- and never a FAIL, which would condemn the row on an absent instrument.
+
+    The bound is stated so it is not oversold: while the checkout is absent this arm can
+    only say "not judged here". The STRICT `head_repo=` form still fails closed on an
+    undeclared label, and a present checkout still fails a fabricated sha.
+    """
+    row = _close(
+        1, "2026-09-19T06:00:00Z", "Closed. receipts at head=deadbeef board=closed"
+    )
+    absent_map = {"sib": str(tmp_path / "checkout-that-does-not-exist")}
+    problems, checked, reason, prints = close_row_revision_existence_problems(
+        [row], REPO, set(), absent_map
+    )
+    assert (problems, checked, reason) == ([], 1, None), (problems, checked, reason)
+    assert _count_prefix(prints, FOREIGN_NAMESPACE_MARKER) == 1, prints
+    assert "ABSENT" in prints[0] and "sib" in prints[0], prints
+
+    # The OTHER direction on the same row: with NO map declared at all there is no absent
+    # checkout to excuse it, so it fails as it always did. "Not judged" must not decay
+    # into a general amnesty for a factory that declares nothing.
     problems, _, _, prints = close_row_revision_existence_problems([row], REPO, set(), {})
     assert problems and "does not resolve" in problems[0], problems
     assert prints == [], prints
