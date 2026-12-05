@@ -78,6 +78,9 @@ LEGACY_ORPHAN_PAUSE_REASONS = ("no_rights_no_reachable_admin",)
 # grace job alone; a second writer of `status` is exactly what #144 refused.
 TERMINAL_STATUSES = ("left", "paused", "retired")
 
+# #175: the join window the unfunded/unmoderated inventory reports over.
+UNFUNDED_UNMODERATED_WINDOW_DAYS = 7
+
 # Telegram member statuses that mean the bot IS in the chat. `restricted` is
 # deliberately absent: it counts only when `is_member` is true, which the caller
 # checks separately, because a restricted non-member has been thrown out and
@@ -585,6 +588,138 @@ def check_terminal_row_membership(token: str | None) -> dict:
         "unverified": unverified,
     }
 
+def _unfunded_unmoderated_query() -> str:
+    """The inventory SELECT. Separate from the runner so a test can read it.
+
+    The quadrant is `status='active' AND moderation_enabled=false` with NO
+    funded seat — `NOT EXISTS` a `group_administrators` row whose
+    `administrators.credits > 0`. `admin_count` is the whole roster, not just
+    funded seats, because the digest needs to say how many humans are attached
+    while none of them pays.
+    """
+    window = f"NOW() - INTERVAL '{UNFUNDED_UNMODERATED_WINDOW_DAYS} days'"
+    return (
+        "SELECT g.group_id, "
+        "(SELECT count(*) FROM group_administrators ga "
+        "WHERE ga.group_id = g.group_id) AS admin_count, "
+        "(SELECT count(*) FROM member_joins mj "
+        "WHERE mj.group_id = g.group_id "
+        f"AND mj.joined_at > {window}) AS joins_7d, "
+        # The title goes LAST so a title containing '|' or a newline cannot
+        # shift the numeric fields or split the row: the parser splits with a
+        # max of 3 and the title absorbs whatever remains.
+        "replace(replace(coalesce(g.title, ''), chr(10), ' '), chr(13), ' ') "
+        "FROM groups g "
+        "WHERE g.status = 'active' AND g.moderation_enabled = false "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM group_administrators ga "
+        "JOIN administrators a ON a.admin_id = ga.admin_id "
+        "WHERE ga.group_id = g.group_id AND a.credits > 0"
+        ") "
+        "ORDER BY joins_7d DESC, g.group_id"
+    )
+
+
+def _fleet_joins_query() -> str:
+    """The fleet-wide 7-day join total, so a row can print its SHARE.
+
+    A bare per-group count cannot tell a busy fleet from a runaway group; the
+    share is what makes 1021 joins legible as 87% of everything.
+    """
+    return (
+        "SELECT count(*) FROM member_joins "
+        f"WHERE joined_at > NOW() - INTERVAL '{UNFUNDED_UNMODERATED_WINDOW_DAYS} days'"
+    )
+
+
+def check_unfunded_unmoderated_groups() -> dict:
+    """INVENTORY of active, unmoderated, unfunded groups and their join volume (#175).
+
+    This quadrant — `status='active'`, `moderation_enabled=false`, and not one
+    admin with `credits>0` — is invisible to BOTH monitor legs, for structural
+    reasons that must not be "fixed" by guessing:
+
+      - `get_paid_groups_with_moderation_off()` requires a PAYING seat, so a
+        group whose admins are all at zero credits is excluded from it;
+      - `get_moderated_groups_without_bot_rights()` requires
+        `moderation_enabled=true`, so a group with moderation OFF is excluded
+        from that one too.
+
+    `sweep_group_administrators()` does count such a group as `dormant`, but
+    only once `last_active` is older than `DORMANT_AFTER_DAYS` (90 days), and
+    that counter has no reader in this probe — it is counted and never surfaced.
+    So an ACTIVE, recently-busy group in this quadrant appears on no instrument.
+    Measured 2026-12-05: -1002079919151 took 1020 of 1170 fleet joins over 7
+    days (87%) with 8 admins, none funded, and zero verdicts ever recorded.
+
+    #141 is the same family one quadrant over — it asked for the inverse leg
+    (moderation ON with no payer) and its close condition ends "this is a
+    product decision, not a code fix". This leg REPORTS and never repairs.
+    Whether to moderate, pause or leave such a group is an HQ/owner call, and a
+    second writer of `status` is what #144's scope refused (the ruling #162's
+    docstring already cites). It is printed every run so the quadrant cannot
+    hide by being silent — the same obligation the orphan inventory carries.
+
+    A read failure is reported as an ERROR, never as "none": the difference
+    between "no such group" and "I could not look" is the whole point of the leg.
+    """
+    rc, out, err = remote(
+        "docker exec postgres psql -U postgres -d ai_spam_bot -At -F'|' -c "
+        + shlex.quote(_unfunded_unmoderated_query())
+        + " -c "
+        + shlex.quote(_fleet_joins_query())
+    )
+    if rc != 0:
+        return {
+            "error": (err or out).strip()[:200] or f"rc={rc}",
+            "groups": [],
+            "fleet_joins": 0,
+        }
+
+    groups: list[dict] = []
+    fleet_joins = 0
+    for line in out.splitlines():
+        # The fleet total is the one single-field line; group rows carry four
+        # fields with the title LAST, so a title containing a pipe lands wholly
+        # in the final field instead of shifting the numerics.
+        if "|" not in line:
+            try:
+                fleet_joins = int(line.strip())
+            except ValueError:
+                continue
+            continue
+        parts = line.split("|", 3)
+        if len(parts) != 4:
+            continue
+        group_id, admin_count, joins_7d, title = parts
+        try:
+            admins = int(admin_count)
+            joins = int(joins_7d)
+        except ValueError:
+            continue
+        groups.append(
+            {
+                "group_id": group_id,
+                "title": title,
+                "admin_count": admins,
+                "joins_7d": joins,
+            }
+        )
+
+    # The share is computed AFTER the whole output is parsed, because the fleet
+    # total arrives on its own line and psql emits it last: dividing inside the
+    # loop would read the initial 0 and print no share at all (measured — the
+    # first cut did exactly that and the bullet silently lost its percentage).
+    # Computed here rather than in the renderer so --json carries the same
+    # number the digest prints. None when the fleet had no joins: a share of
+    # zero is undefined, not 0%.
+    for group in groups:
+        group["share_pct"] = (
+            round(100.0 * group["joins_7d"] / fleet_joins, 1) if fleet_joins else None
+        )
+    return {"groups": groups, "fleet_joins": fleet_joins}
+
+
 def check_log_window(hours: int) -> dict:
     script = f"docker logs --since {hours}h {container_name()} 2>&1 | awk '{LOG_WINDOW_AWK}'"
     rc, out, err = remote(script, timeout=120)
@@ -802,6 +937,45 @@ def render_markdown(report: dict, verdict: int, reasons: list[str]) -> str:
             for g in orphans["groups"]
         ]
 
+    # #175: the quadrant `active + moderation off + no funded seat` is excluded
+    # by construction from BOTH monitor legs (one needs a payer, the other needs
+    # moderation ON) and the dormant counter has no reader. Printed every run,
+    # with the join volume, so a busy unmoderated unfunded group cannot hide by
+    # being silent. Report only: disposition is an HQ/owner call, not ours.
+    #
+    # Rendered UNCONDITIONALLY, like the orphan inventory above: a section that
+    # only appears when it has content is indistinguishable from one that failed
+    # to run, and "hiding by being silent" is the exact failure this leg exists
+    # to close. The three outcomes stay distinct — a MISSING key means the leg
+    # did not run, which is not "no such group" and must not print `- none`,
+    # because that is the same absence-vs-could-not-look collapse one layer up.
+    unfunded = report.get("unfunded_unmoderated")
+    lines += [
+        "",
+        (
+            "**Active, unmoderated, unfunded — inventory "
+            f"(#175, {UNFUNDED_UNMODERATED_WINDOW_DAYS}-day join volume)**"
+        ),
+    ]
+    if unfunded is None:
+        lines.append("- ⚠️ inventory UNREADABLE: leg did not run (no report field)")
+    elif unfunded.get("error"):
+        lines.append(f"- ⚠️ inventory UNREADABLE: {unfunded['error']}")
+    elif not unfunded.get("groups"):
+        lines.append("- none")
+    else:
+        fleet = unfunded.get("fleet_joins") or 0
+        lines += [
+            f"- `{g['group_id']}` {g['title']} · {g['admin_count']} admin(s), "
+            f"none funded · {g['joins_7d']} joins "
+            + (
+                f"({g['share_pct']}% of {fleet} fleet joins)"
+                if g.get("share_pct") is not None
+                else f"(fleet total {fleet})"
+            )
+            for g in unfunded["groups"]
+        ]
+
     # #162: the only daily reader of a terminal row's stamp. A divergence means
     # the row says the bot is gone while Telegram says it is still in the chat —
     # and no job will ever revisit it, because both grace populations filter
@@ -866,6 +1040,10 @@ def main() -> int:
         # #161 obligation 1: orphans leave the NOTIFICATION population but stay
         # in the INVENTORY one. Read every run, so the list cannot rot.
         "orphaned_groups": check_orphaned_groups(),
+        # #175: active + unmoderated + unfunded is invisible to both monitor
+        # legs and to the dormant counter's (unread) tally. Read every run so
+        # the quadrant, and its join volume, cannot hide by being silent.
+        "unfunded_unmoderated": check_unfunded_unmoderated_groups(),
         # #162: a terminal row is outside every grace population, so this is the
         # only place its stamp is ever checked against live membership.
         "terminal_rows": check_terminal_row_membership(_TOKEN),

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -69,6 +70,19 @@ def make_report(**overrides) -> dict:
         else:
             report[key] = value
     return report
+
+def _digest_section(text: str, header: str) -> str:
+    """Slice one digest section out of the whole message.
+
+    Several sections print `- none` when empty, so a bare `"- none" not in
+    text` is satisfied by ANY other section's emptiness and stops being a
+    statement about the section under test. Scoping the assertion to the
+    section keeps it about the leg it names.
+    """
+    start = text.index(header)
+    rest = text[start + len(header):]
+    nxt = rest.find("\n\n**")
+    return header + (rest if nxt == -1 else rest[:nxt])
 
 
 def test_healthy_report_is_ok():
@@ -412,7 +426,10 @@ def test_empty_orphan_inventory_is_stated_not_omitted():
         [],
     )
     assert "**Orphaned groups — inventory" in text
-    assert "- none" in text
+    # Scoped to the orphan section: #175's section below prints its own `- none`
+    # when that leg has no rows, so a whole-message assertion would pass even if
+    # the orphan inventory stopped stating its emptiness.
+    assert "- none" in _digest_section(text, "**Orphaned groups — inventory")
 
 def test_unreadable_orphan_inventory_is_not_reported_as_none():
     """A read failure is UNREADABLE, never "none": the two are different answers."""
@@ -422,8 +439,9 @@ def test_unreadable_orphan_inventory_is_not_reported_as_none():
         orphaned_groups={"error": "ssh: connect to host apps port 22", "groups": []}
     )
     text = probe.render_markdown(report, probe.OK, [])
-    assert "inventory UNREADABLE" in text
-    assert "- none" not in text
+    orphans = _digest_section(text, "**Orphaned groups — inventory")
+    assert "inventory UNREADABLE" in orphans
+    assert "- none" not in orphans
 
 def test_orphan_query_matches_the_legacy_reason_too():
     """#150's name for the same class is still on rows already written.
@@ -645,3 +663,211 @@ def test_rendered_digest_says_so_when_reconcile_could_not_run():
     text = probe.render_markdown(report, probe.OK, [])
     assert "reconcile UNREADABLE" in text
     assert "no divergence" not in text
+
+# --- #175: the active / unmoderated / unfunded quadrant ---------------------
+#
+# `status='active' AND moderation_enabled=false` with no admin holding credits
+# is excluded from BOTH monitor legs by construction — one requires a paying
+# seat, the other requires moderation ON — and the sweep's `dormant` counter
+# has no reader. These tests pin the leg that puts it on an instrumented
+# surface WITH its join volume, both directions plus the absence/could-not-look
+# distinction.
+
+UNFUNDED_ROW = "-1002079919151|8|1020|🐲黑龙研究院 Black Dragon\n"
+FLEET_LINE = "1170\n"
+
+UNFUNDED_HEADER = "**Active, unmoderated, unfunded — inventory"
+
+def test_unfunded_unmoderated_bullet_carries_joins_and_share():
+    """One bullet per group, naming the join count AND its share of the fleet.
+
+    A bare count cannot tell a busy fleet from a runaway group: 1020 joins is
+    only legible next to the 1170 fleet total it is 87.2% of.
+    """
+    report = make_report(
+        generated_at="2026-12-05 23:00 UTC",
+        window_hours=24,
+        unfunded_unmoderated={
+            "groups": [
+                {
+                    "group_id": "-1002079919151",
+                    "title": "🐲黑龙研究院 Black Dragon",
+                    "admin_count": 8,
+                    "joins_7d": 1020,
+                    "share_pct": 87.2,
+                }
+            ],
+            "fleet_joins": 1170,
+        },
+    )
+    text = probe.render_markdown(report, probe.OK, [])
+    assert UNFUNDED_HEADER in text
+    assert "#175" in text
+    bullet = next(line for line in _digest_section(text, UNFUNDED_HEADER).splitlines()
+                  if "-1002079919151" in line)
+    assert "1020 joins" in bullet
+    assert "87.2% of 1170 fleet joins" in bullet
+    assert "8 admin(s), none funded" in bullet
+    assert "🐲黑龙研究院 Black Dragon" in bullet
+
+def test_empty_unfunded_unmoderated_inventory_is_stated_not_omitted():
+    """ "none" must be PRINTED — silence is how the quadrant hid in the first place."""
+    text = probe.render_markdown(
+        make_report(
+            generated_at="2026-12-05 23:00 UTC",
+            window_hours=24,
+            unfunded_unmoderated={"groups": [], "fleet_joins": 1170},
+        ),
+        probe.OK,
+        [],
+    )
+    section = _digest_section(text, UNFUNDED_HEADER)
+    assert "- none" in section
+
+def test_unreadable_unfunded_unmoderated_inventory_is_not_reported_as_none():
+    """A read failure is UNREADABLE, never "none": absence != could-not-look.
+
+    This is the leg's whole point — an instrument that reports "no such group"
+    when psql is unreachable is the failure it exists to catch.
+    """
+    text = probe.render_markdown(
+        make_report(
+            generated_at="2026-12-05 23:00 UTC",
+            window_hours=24,
+            unfunded_unmoderated={
+                "error": "ssh: connect to host apps port 22",
+                "groups": [],
+                "fleet_joins": 0,
+            },
+        ),
+        probe.OK,
+        [],
+    )
+    section = _digest_section(text, UNFUNDED_HEADER)
+    assert "inventory UNREADABLE" in section
+    assert "- none" not in section
+
+def test_missing_unfunded_unmoderated_key_is_not_reported_as_none():
+    """A MISSING report field means the leg did not run — not that it found nothing.
+
+    Three outcomes, three renderings: rows, `- none`, and UNREADABLE. Collapsing
+    "the leg never ran" into `- none` is the same absence-vs-could-not-look
+    collapse the leg exists to catch, one layer up in the report itself.
+    """
+    report = make_report(generated_at="2026-12-05 23:00 UTC", window_hours=24)
+    assert "unfunded_unmoderated" not in report
+    section = _digest_section(
+        probe.render_markdown(report, probe.OK, []), UNFUNDED_HEADER
+    )
+    assert "UNREADABLE" in section
+    assert "- none" not in section
+
+def test_unfunded_unmoderated_leg_does_not_bump_the_verdict():
+    """Report-only: a populated quadrant must leave the verdict at OK.
+
+    Disposition (moderate / pause / leave) is an HQ/owner call, not ours, so a
+    nightly red would only train the reader to ignore the digest.
+    """
+    report = make_report(
+        unfunded_unmoderated={
+            "groups": [
+                {
+                    "group_id": "-1002079919151",
+                    "title": "g",
+                    "admin_count": 8,
+                    "joins_7d": 1020,
+                    "share_pct": 87.2,
+                }
+            ],
+            "fleet_joins": 1170,
+        }
+    )
+    verdict, reasons = probe.evaluate(report)
+    assert verdict == probe.OK, reasons
+    assert reasons == []
+
+def test_unfunded_unmoderated_query_selects_the_exact_quadrant():
+    """The SELECT must encode the quadrant, not a proxy for it.
+
+    Asserted against the string the runner sends: active AND moderation off AND
+    no funded seat, joined to `administrators` for the credits, with the 7-day
+    join window and a join-volume ordering.
+    """
+    query = probe._unfunded_unmoderated_query()
+    upper = query.upper()
+    assert upper.lstrip().startswith("SELECT")
+    assert "G.STATUS = 'ACTIVE'" in upper
+    assert "G.MODERATION_ENABLED = FALSE" in upper
+    assert "NOT EXISTS" in upper
+    assert "A.CREDITS > 0" in upper
+    assert "MEMBER_JOINS" in upper
+    assert "JOINED_AT > NOW() - INTERVAL" in upper
+    assert f"'{probe.UNFUNDED_UNMODERATED_WINDOW_DAYS} DAYS'" in upper
+    assert "ORDER BY JOINS_7D DESC" in upper
+    # The title is the LAST selected expression, so an embedded '|' or newline
+    # lands in the final field instead of shifting the numerics.
+    selected = query[: query.upper().index("FROM GROUPS G")].upper()
+    assert selected.rstrip().endswith(")")
+    assert "G.TITLE" in selected
+    assert selected.index("JOINS_7D") < selected.index("G.TITLE")
+    assert probe._fleet_joins_query().lstrip().upper().startswith("SELECT")
+    assert "MEMBER_JOINS" in probe._fleet_joins_query().upper()
+
+def test_unfunded_unmoderated_leg_sends_both_queries_in_one_call(monkeypatch):
+    """The group rows AND the fleet total must reach psql together.
+
+    Without the second `-c` the digest would print a bare count with no share,
+    which is the leg half-built. The command is captured, not assumed.
+    """
+    seen: list[str] = []
+
+    def _remote(command, *args, **kwargs):
+        seen.append(command)
+        return 0, UNFUNDED_ROW + FLEET_LINE, ""
+
+    monkeypatch.setattr(probe, "remote", _remote)
+    probe.check_unfunded_unmoderated_groups()
+
+    assert len(seen) == 1, "one ssh round-trip, not two"
+    command = seen[0]
+    assert command.count(" -c ") == 2
+    # Both queries are shlex-quoted into the command (each carries single
+    # quotes), so compare against the quoted form — the form actually sent.
+    assert shlex.quote(probe._unfunded_unmoderated_query()) in command
+    assert shlex.quote(probe._fleet_joins_query()) in command
+
+def test_unfunded_unmoderated_leg_parses_rows_and_fleet_total(monkeypatch):
+    """The fleet total arrives on its own trailing line; the share is computed from it."""
+    monkeypatch.setattr(
+        probe, "remote", _fake_remote(UNFUNDED_ROW + FLEET_LINE)
+    )
+    result = probe.check_unfunded_unmoderated_groups()
+    assert result["fleet_joins"] == 1170
+    assert len(result["groups"]) == 1
+    g = result["groups"][0]
+    assert g["group_id"] == "-1002079919151"
+    assert g["title"] == "🐲黑龙研究院 Black Dragon"
+    assert g["admin_count"] == 8
+    assert g["joins_7d"] == 1020
+    assert g["share_pct"] == 87.2
+
+def test_unfunded_unmoderated_leg_read_failure_is_an_error(monkeypatch):
+    """`could not look` must never render as `none`."""
+    monkeypatch.setattr(probe, "remote", _fake_remote("", rc=2, err="ssh: connect failed"))
+    result = probe.check_unfunded_unmoderated_groups()
+    assert "connect failed" in result["error"]
+    assert result["groups"] == []
+    assert result["fleet_joins"] == 0
+
+def test_unfunded_unmoderated_leg_is_report_only_by_construction():
+    """No write anywhere in the leg: #141 rejected a second writer of `status`."""
+    import inspect
+
+    for fn in (
+        probe.check_unfunded_unmoderated_groups,
+        probe._unfunded_unmoderated_query,
+        probe._fleet_joins_query,
+    ):
+        source = inspect.getsource(fn)
+        for write in ("UPDATE", "DELETE", "INSERT", "pause_group", "cleanup_group"):
+            assert write not in source.upper()
