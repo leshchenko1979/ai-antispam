@@ -66,7 +66,9 @@ site imports it, so a further site cannot invent a further reading.
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Iterator
 
 # How a token is delimited: any run of non-whitespace. Named once because two readers
@@ -474,6 +476,88 @@ def declared_revision(detail: str, min_chars: int = REVISION_MIN_CHARS) -> str |
         if len(sha) >= min_chars and all(c in _HEX_DIGITS for c in sha):
             return sha
     return None
+
+# The close row's `head_repo=<name>` COMPANION token — the LABEL of the repository the
+# `head=` revision lives in, when that repository is not the one carrying the ledger
+# (#173). The bare `head=<sha>` stays the revision; this token says WHICH object
+# database resolves it, so a true row whose receipts live in a declared SIBLING is
+# checkable instead of being condemned for a revision this repository was never meant
+# to carry.
+#
+# WHY IT EXISTS. `n=620` closes service-board `#170` and declares `head=68beb20` in its
+# canonical run. That sha is REAL — a commit in `/root/ai-antispam-outreach`, subject
+# `#170` — but the subject is the bare service-board form, so the gate's namespace split
+# put the row in the SERVICE population and the existence leg asked THIS repo's object
+# database for a revision it does not and should not carry. The row is TRUE, the ledger
+# is append-only and the row is pushed, so the repair space is EMPTY: the defect is in
+# the READING, not the row. The honest reading is the one the gate already applies to
+# `n=95`'s campaign namespace — a true row whose receipts live elsewhere must be PRINTED,
+# never failed and never silently dropped — and this token is how a NEW row states the
+# same fact explicitly instead of leaving it to be inferred from the subject's shape.
+#
+# ONE HOME, beside `declared_revision`, for the reason that function's docstring gives:
+# the gate that judges history and the write path that refuses an undeclared name read
+# the SAME field, so a second copy in either would drift in silence.
+REPO_KEY = "head_repo"
+
+# The DECLARED repo map — factory data, read from the tree under judgement. Absent means
+# this factory declares no sibling repository (a legitimate state, NOT an error); a name
+# used on a row but absent from the map is a defect. One home for the path, because the
+# gate and the write path must resolve the map to the SAME file.
+REPO_MAP_REL = "docs/ledger-repos.json"
+
+def declared_repo(detail: str) -> str | None:
+    """The `head_repo=<name>` value `detail`'s CANONICAL RUN declares, or None.
+
+    The value is read through the shared positional loop (`_declared_values`), so a
+    `head_repo=` quoted mid-sentence is prose and never becomes a declaration — the same
+    discipline `declared_revision` applies to `head=`, one token over. The punctuation a
+    sentence wraps around a token is stripped exactly as `declared_revision` strips it, so
+    `head_repo=ai-antispam-outreach).` and `head_repo=ai-antispam-outreach` read alike.
+
+    The NAME is not validated here: membership in the declared map is the validation, and
+    it is the CALLER's question (the gate fails closed on an unknown name; the write path
+    refuses it), because only the caller knows which map the tree under judgement carries.
+    """
+    for value in _declared_values(detail, REPO_KEY):
+        name = value.strip(").`")
+        if name:
+            return name
+    return None
+
+def load_repo_map(path: str | Path) -> tuple[dict[str, str], list[str]]:
+    """`(map, problems)` for the declared repo map at `path`.
+
+    An ABSENT file returns `({}, [])`: a factory that declares no sibling repository is
+    the shipped state, and that is not a defect. A file that EXISTS but cannot be read,
+    or whose `repos` section is not an object of name -> path strings, is a PROBLEM and
+    never a silent empty map — a declaration that quietly fails to load is
+    indistinguishable from no declaration, which is the vacuous-pass shape this repo
+    forbids (the `read_retirements` argument, one surface over).
+    """
+    file = Path(path)
+    if not file.exists():
+        return {}, []
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {}, [f"{REPO_MAP_REL} is not valid JSON — {exc}"]
+    if not isinstance(data, dict):
+        return {}, [f"{REPO_MAP_REL} is not a JSON object"]
+    repos = data.get("repos")
+    if not isinstance(repos, dict):
+        return {}, [f"{REPO_MAP_REL} carries no 'repos' object"]
+    problems: list[str] = []
+    found: dict[str, str] = {}
+    for name, target in repos.items():
+        if not isinstance(name, str) or not name.strip():
+            problems.append(f"{REPO_MAP_REL}: a repo name is not a non-empty string")
+            continue
+        if not isinstance(target, str) or not target.strip():
+            problems.append(f"{REPO_MAP_REL}: repo {name!r} does not name a path")
+            continue
+        found[name] = target
+    return found, problems
 
 # The close row's `board=<state>` field — the BOARD state the settling lane recorded at
 # close time, ruled into the write path by #434 and built as #435.

@@ -1,0 +1,6 @@
+{
+  "_note": "This factory's DECLARED map of sibling repositories: a repo LABEL to the path of a checkout this factory may name on a close row's `head_repo=<label>` companion token. It is factory data, read from the tree under judgement by the close-row revision gate (tests/test_close_row_revision.py), which resolves a row's declared `head=<sha>` against the repository that row names instead of against this ledger's own object database, and by the write path (tools/ledger.py), which refuses a close row naming a label this map does not carry. An ABSENT file means this factory declares no sibling repository — a legitimate state, not an error — and every close row is then resolved against the repository that carries the ledger. A label a row NAMES but this map does not carry is a DEFECT: the gate fails closed naming the unknown label and this path, because an unresolvable name is indistinguishable from a row whose receipts live nowhere. Add a sibling here only when this factory genuinely closes work whose revisions land in another checkout.",
+  "repos": {
+    "ai-antispam-outreach": "/root/ai-antispam-outreach"
+  }
+}

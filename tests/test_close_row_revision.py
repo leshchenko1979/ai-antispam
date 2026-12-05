@@ -58,13 +58,54 @@ fails a factory whose history is younger than 50 closes, and a floor cannot be b
 universal and true. An empty post-boundary population skips with its reason instead, so
 this gate either verifies a non-empty population or says why it examined nothing.
 
+A close's receipts may live in a DECLARED SIBLING repository (#173)
+-------------------------------------------------------------------
+The existence leg resolves a declared `head=<sha>` against an OBJECT DATABASE, and the
+population it judges is the SERVICE-BOARD rows — the bare `#N` subjects whose receipts
+this repository carries. That split is honest about the namespace a subject's FORM
+declares, and it was wrong about `n=620`: the close for service-board `#170` declares
+`head=68beb20` in its canonical run, and that sha is a REAL commit — in
+`/root/ai-antispam-outreach`, subject `#170` — that this repository does not and should
+not carry. The row is TRUE, the ledger is append-only and the row is pushed, so its
+repair space is EMPTY: the defect was in the READING, and the audit went DEGRADED on a
+row nobody could repair.
+
+The remedy is the one this gate already applies to `n=95`'s campaign namespace, stated
+rather than left to inference. Two halves:
+
+1. **A new OPTIONAL companion token, `head_repo=<label>`.** The bare `head=<sha>` stays
+   the revision — it is the field `declared_revision` reads and the write path refuses to
+   omit — and `head_repo` says WHICH declared repository resolves it. The label must be
+   in `docs/ledger-repos.json`, the factory's own map of sibling checkouts, read from the
+   tree under judgement through `field_predicate.load_repo_map`. A label the map does not
+   carry FAILS CLOSED, naming the token, the unknown label and the map path: an
+   unresolvable name is indistinguishable from a row whose receipts live nowhere, which
+   is the vacuous-pass shape this repo forbids. An ABSENT map is legitimate — a factory
+   that declares no sibling — and is NOT an error.
+2. **A LEGACY bare row is AUTO-CLASSIFIED, and printed.** A row that declares no
+   `head_repo` and whose `head=` does not resolve in this repository is then tried
+   against every DECLARED sibling. If it resolves in one, the row is PRINTED under the
+   existing `foreign-namespace:` class naming the sibling it resolved in, and it does not
+   fail; if it resolves nowhere, it FAILS exactly as before. This is the same remedy the
+   gate applies to `n=95`: a TRUE row whose receipts live in another repository must be
+   PRINTED, never failed and never silently dropped. Auto-classifying it is honest
+   because the alternative is a false RED on a row whose repair space is empty — and
+   because the print names the repository that DOES carry it, so the reader can check the
+   claim rather than take it.
+
+The map is DECLARED, so this gate still SHIPS: it reads `docs/ledger-repos.json` from the
+tree it judges, a tree that declares nothing behaves exactly as it did before, and no
+factory's repo names or row numbers live in this file.
+
 Run:  python3 -m pytest tests/test_close_row_revision.py -q
 Exit: 0 clean, fully excused, or skipped-with-reason; non-zero on any post-boundary close
-      without a revision, or on a declaration this tree cannot honour.
+      without a revision, on a revision that resolves in no declared repository, or on a
+      declaration this tree cannot honour.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import subprocess
@@ -91,7 +132,14 @@ REPO = Path(__file__).resolve().parent.parent
 # `tools/ledger.py`. Imported by module name so a staged throwaway `tools/` resolves it
 # the same way — see tools/field_predicate.py.
 sys.path.insert(0, str(REPO / "tools"))
-from field_predicate import declared_revision, keyed_value  # noqa: E402
+from field_predicate import (  # noqa: E402
+    REPO_KEY,
+    REPO_MAP_REL,
+    declared_repo,
+    declared_revision,
+    keyed_value,
+    load_repo_map,
+)
 
 # The key this gate's boundary is declared under, in the factory's own
 # `docs/ledger-invariants.json`. The key is the gate's own name, so the declaration says
@@ -313,17 +361,21 @@ def _is_service_board_subject(subject: object) -> bool:
 
 
 def close_row_revision_existence_problems(
-    population: list[dict], repo: Path, retired_values: set[str]
-) -> tuple[list[str], int, str | None]:
-    """`(problems, checked, reason)` over an ALREADY-SPLIT post-boundary population.
+    population: list[dict],
+    repo: Path,
+    retired_values: set[str],
+    repo_map: dict[str, str] | None = None,
+) -> tuple[list[str], int, str | None, list[str]]:
+    """`(problems, checked, reason, prints)` over an ALREADY-SPLIT post-boundary population.
 
     Every row declaring a shape-valid `head=` in its canonical run must have that value
-    RESOLVE to a commit object in this repository. The count examined is returned rather
-    than kept, because the population is a property of the INSTANT: the ruling recorded
-    33 tokens at its landing and the same read measures 37 now, so a gate that asserted
-    a constant would go red for the one reason that is not a defect. It PRINTS what it
-    examined, and a run that examined nothing is visible as such rather than reading as
-    a clean one.
+    RESOLVE to a commit object in the repository the row NAMES — the ledger's own object
+    database when it names none, or the DECLARED sibling its `head_repo=<label>` token
+    names (#173). The count examined is returned rather than kept, because the population
+    is a property of the INSTANT: the ruling recorded 33 tokens at its landing and the same
+    read measures 37 now, so a gate that asserted a constant would go red for the one
+    reason that is not a defect. It PRINTS what it examined, and a run that examined
+    nothing is visible as such rather than reading as a clean one.
 
     `reason` is set when the tree under judgement carries no object database at all — a
     synthetic fixture, or a tree whose git is unavailable. That is a STATED inability to
@@ -333,30 +385,90 @@ def close_row_revision_existence_problems(
 
     A token equal to an ADMITTED retirement's false value is passed over here and printed
     by the caller, so clean / excused / retired stay three different outputs.
+
+    THE THREE RESOLUTION ARMS, and why they are not one (#173):
+
+      * a row declaring `head_repo=<label>` is resolved in THAT repository, and a label
+        the declared map does not carry is a PROBLEM naming the token, the label and the
+        map path — fail closed, because an unresolvable label is indistinguishable from a
+        row whose receipts live nowhere;
+      * a row declaring NO `head_repo` whose sha does not resolve here is tried against
+        every DECLARED sibling, and one that resolves in a sibling is PRINTED under
+        `FOREIGN_NAMESPACE_MARKER` naming that sibling instead of failing. This is the
+        auto-classification of a LEGACY row — the `n=620` shape, whose repair space is
+        empty because the ledger is append-only and the row is pushed — and it is the same
+        remedy the gate already applies to `n=95`'s campaign namespace: a TRUE row whose
+        receipts live elsewhere is PRINTED, never failed and never silently dropped;
+      * a row that resolves NOWHERE is a problem, exactly as before.
+
+    `prints` carries the foreign-namespace lines this leg itself produced, so the caller
+    counts them with the same `_count_prefix` derivation it uses for the namespace split —
+    one count, no second derivation.
     """
+    repo_map = repo_map or {}
     if not _is_git_work_tree(repo):
         return (
             [],
             0,
             f"the existence leg could not run: {repo} is not a git work tree, so it "
             f"carries no object database to resolve a declared revision against",
+            [],
         )
     problems: list[str] = []
+    prints: list[str] = []
     checked = 0
     for row in population:
         n = row.get("n")
-        sha = _trailer_revision(str(row.get("detail") or ""))
+        detail = str(row.get("detail") or "")
+        sha = _trailer_revision(detail)
         if sha is None:
             continue
         checked += 1
         if sha in retired_values:
             continue
-        if not _resolves(sha, repo):
-            problems.append(
-                f"n={n} declares {REVISION_KEY}{sha}, which does not resolve to a commit "
-                f"in this repository — a receipt must name a revision that exists"
+        declared_name = declared_repo(detail)
+        if declared_name is not None:
+            if declared_name not in repo_map:
+                problems.append(
+                    f"n={n} declares {REPO_KEY}={declared_name}, which is not a repository "
+                    f"this factory declares — the lawful names come from {REPO_MAP_REL}, "
+                    f"and a name the map does not carry cannot resolve anywhere"
+                )
+                continue
+            target = Path(repo_map[declared_name])
+            if not _resolves(sha, target):
+                problems.append(
+                    f"n={n} declares {REVISION_KEY}{sha} with {REPO_KEY}={declared_name}, "
+                    f"which does not resolve to a commit in that declared repository "
+                    f"({target}) — a receipt must name a revision that exists"
+                )
+            continue
+        if _resolves(sha, repo):
+            continue
+        sibling = next(
+            (name for name, path in sorted(repo_map.items())
+             if _resolves(sha, Path(path))),
+            None,
+        )
+        if sibling is not None:
+            prints.append(
+                f"{FOREIGN_NAMESPACE_MARKER} n={n} subject={row.get('subject')!r} -- its "
+                f"receipts live in another repository: {REVISION_KEY}{sha} does not "
+                f"resolve here but DOES resolve in the declared sibling "
+                f"{sibling} ({repo_map[sibling]}), so the existence leg judges it there"
             )
-    return problems, checked, None
+            continue
+        problems.append(
+            f"n={n} declares {REVISION_KEY}{sha}, which does not resolve to a commit "
+            f"in this repository"
+            + (
+                f" nor in any repository declared in {REPO_MAP_REL}"
+                if repo_map
+                else f" (and this factory declares no sibling in {REPO_MAP_REL})"
+            )
+            + " — a receipt must name a revision that exists"
+        )
+    return problems, checked, None, prints
 
 
 def close_row_revision_problems(
@@ -449,6 +561,16 @@ def evaluate(repo: Path) -> tuple[str, str, list[str], list[str], int, list[str]
         rows, boundary_text, run_boundary_text
     )
 
+    # The DECLARED repo map is read from the tree UNDER JUDGEMENT (#173), like the
+    # boundary and for the same reason: it is factory data, and a gate that carried a
+    # factory's sibling paths inline could not ship. An ABSENT file is the state of a
+    # factory that declares no sibling — legitimate, NOT an error — while a file that
+    # exists and cannot be read is a DEFECT, because a map that quietly fails to load
+    # would read exactly like no map at all and silently drop the cross-repo arm.
+    repo_map, repo_map_problems = load_repo_map(repo / REPO_MAP_REL)
+    if repo_map_problems:
+        return "fail", "", repo_map_problems, excused, 0, []
+
     # The retirement surface is read from the tree UNDER JUDGEMENT, and a declaration it
     # cannot honour is a DEFECT rather than an absence — the same reason a malformed
     # boundary fails instead of skipping. The naming row is looked up in the whole ledger,
@@ -468,8 +590,13 @@ def evaluate(repo: Path) -> tuple[str, str, list[str], list[str], int, list[str]
     foreign_population = [
         row for row in population if not _is_service_board_subject(row.get("subject"))
     ]
-    existence_problems, checked, leg_reason = close_row_revision_existence_problems(
-        service_population, repo, set(retired_values)
+    (
+        existence_problems,
+        checked,
+        leg_reason,
+        leg_prints,
+    ) = close_row_revision_existence_problems(
+        service_population, repo, set(retired_values), repo_map
     )
     problems = problems + existence_problems
     prints = prints + [
@@ -478,7 +605,7 @@ def evaluate(repo: Path) -> tuple[str, str, list[str], list[str], int, list[str]
         f"repository, so this repo's object database is not the database its "
         f"revision resolves against"
         for row in foreign_population
-    ]
+    ] + leg_prints
 
     if problems:
         return "fail", "", problems, excused, 0, prints
@@ -880,7 +1007,7 @@ def test_probe_a_fabricated_head_fails_and_a_resolvable_one_passes(tmp_path: Pat
     fabricated = _close(
         1, "2026-09-19T06:00:00Z", f"Closed. head={_absent_sha(REPO)} board=closed"
     )
-    problems, checked, reason = close_row_revision_existence_problems(
+    problems, checked, reason, _ = close_row_revision_existence_problems(
         [fabricated], REPO, set()
     )
     assert checked == 1 and problems and reason is None, (checked, problems, reason)
@@ -889,12 +1016,14 @@ def test_probe_a_fabricated_head_fails_and_a_resolvable_one_passes(tmp_path: Pat
     real = _close(
         2, "2026-09-19T06:00:00Z", f"Closed. head={_resolvable_sha(REPO)} board=closed"
     )
-    problems, checked, reason = close_row_revision_existence_problems([real], REPO, set())
+    problems, checked, reason, _ = close_row_revision_existence_problems(
+        [real], REPO, set()
+    )
     assert (problems, checked, reason) == ([], 1, None), (problems, checked, reason)
 
     # And a tree with no object database is a STATED inability to judge, never a clean
     # verdict and never a false RED — every token in such a tree would "not resolve".
-    _, checked, reason = close_row_revision_existence_problems(
+    _, checked, reason, _ = close_row_revision_existence_problems(
         [fabricated], tmp_path, set()
     )
     assert checked == 0 and reason and "not a git work tree" in reason, (checked, reason)
@@ -915,7 +1044,9 @@ def test_probe_the_existence_leg_reads_the_canonical_run_not_the_whole_detail() 
         f"Closed. The fix landed at {present} as described. board=closed head={absent}",
     )
     assert _trailer_revision(row["detail"]) == absent, _trailer_revision(row["detail"])
-    problems, checked, reason = close_row_revision_existence_problems([row], REPO, set())
+    problems, checked, reason, _ = close_row_revision_existence_problems(
+        [row], REPO, set()
+    )
     assert checked == 1 and problems and reason is None, (checked, problems, reason)
     assert absent in problems[0], problems
 
@@ -949,7 +1080,7 @@ def test_probe_a_declared_retirement_with_its_naming_row_passes_and_prints() -> 
     assert (problems, matched) == ([], [false_value]), (problems, matched)
     assert prints and false_value in prints[0] and "n=619" in prints[0], prints
 
-    problems, checked, reason = close_row_revision_existence_problems(
+    problems, checked, reason, _ = close_row_revision_existence_problems(
         [target], REPO, set(matched)
     )
     assert (problems, checked, reason) == ([], 1, None), (problems, checked, reason)
@@ -1038,6 +1169,218 @@ def test_probe_a_tree_with_no_object_database_skips_with_its_reason(
     assert (status, problems, checked) == ("skip", [], 0), (status, reason, problems)
     assert "not a git work tree" in reason, reason
     assert any("NOT RUN" in line for line in prints), prints
+
+# --- probes: a close's receipts may live in a DECLARED SIBLING repo (#173) --------
+#
+# `n=620` closes service-board `#170` and declares `head=68beb20`, a REAL commit that
+# lives in `/root/ai-antispam-outreach` and that this repository does not and should not
+# carry. The row is TRUE and unrepairable (append-only ledger, pushed row), so the defect
+# was in the READING. The two halves of the remedy are probed separately below: the
+# DECLARED `head_repo=<label>` companion token, and the AUTO-CLASSIFICATION of a legacy
+# bare row whose sha resolves only in a sibling.
+
+def _sibling_repo(root: Path, name: str = "sib") -> tuple[Path, str]:
+    """A REAL git repository under `root`, with one commit — `(path, its HEAD sha)`.
+
+    Built rather than fabricated because the arm under test asks the OBJECT DATABASE,
+    not a string: a fixture directory with no `.git` would make `_resolves` return False
+    for every value and the probe would pass for the wrong reason.
+    """
+    sib = root / name
+    sib.mkdir(parents=True, exist_ok=True)
+    run = ["git", "-C", str(sib)]
+    subprocess.run([*run, "init", "-q"], check=True, capture_output=True)
+    subprocess.run(
+        [
+            *run,
+            "-c", "user.email=probe@example.invalid",
+            "-c", "user.name=probe",
+            "commit", "-q", "--allow-empty", "-m", "sibling head",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    sha = subprocess.run(
+        [*run, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert _resolves(sha, sib), (sha, sib)
+    assert not _resolves(sha, REPO), (
+        "the sibling's head must NOT resolve here, or the foreign arm proves nothing"
+    )
+    return sib, sha
+
+def test_probe_an_unknown_head_repo_label_FAILS_CLOSED(tmp_path: Path) -> None:
+    """An unresolvable LABEL is indistinguishable from a row whose receipts live nowhere.
+
+    The row below declares a revision that RESOLVES in this very repository, so the only
+    thing that can condemn it is the label. That makes the check discriminating rather
+    than incidental: drop the map lookup and the row passes clean — which is exactly what
+    the neutered copy at the end of this probe is made to demonstrate.
+
+    The label is not a repository name the map carries, and the message must name the
+    TOKEN, the LABEL and the MAP PATH, so the author can repair the row from the failure
+    alone.
+    """
+    row = _close(
+        1,
+        "2026-09-19T06:00:00Z",
+        f"Closed. receipts at head={_resolvable_sha(REPO)} head_repo=ghost board=closed",
+    )
+    problems, checked, reason, prints = close_row_revision_existence_problems(
+        [row], REPO, set(), {}
+    )
+    assert checked == 1 and reason is None and prints == [], (checked, reason, prints)
+    assert problems, "an unknown head_repo label must FAIL CLOSED, not be passed over"
+    assert "head_repo" in problems[0] and "ghost" in problems[0], problems
+    assert REPO_MAP_REL in problems[0], problems
+
+    # The refusal must be the MAP LOOKUP's, not an accident of the surrounding code.
+    source = inspect.getsource(close_row_revision_existence_problems)
+    assert "declared_repo(" in source and "not in repo_map" in source, source
+
+    # AND THE NEUTER ARM: the same population is run through a COPY of this gate with
+    # the unknown-label refusal deleted, and it must go CLEAN — so the green above is the
+    # check's doing and not a property of the row. The copy is exec'd in memory; no file
+    # on disk is touched.
+    neutered = _neutered_existence_leg()
+    clean, _, _, _ = neutered.close_row_revision_existence_problems([row], REPO, set(), {})
+    assert clean == [], (
+        "the neutered copy still condemned the row, so the unknown-label refusal is not "
+        f"what the probe is measuring: {clean}"
+    )
+
+def _neutered_existence_leg():
+    """The existence leg with its unknown-`head_repo` refusal REMOVED, built in memory.
+
+    The mutation is deliberately narrow and asserted to have landed: the membership test
+    becomes `if False:`, and the lookup it guarded falls back to this repository, so a row
+    naming an undeclared label is judged as if it named none. Only the FUNCTION's own
+    source is rewritten — this file IS the gate, so a whole-file replacement would hit the
+    probe's own copy of the anchor — and it is exec'd against this module's globals, which
+    is what the real function closes over.
+    """
+    import types
+
+    source = inspect.getsource(close_row_revision_existence_problems)
+    guard = "if declared_name not in repo_map:"
+    lookup = "target = Path(repo_map[declared_name])"
+    assert source.count(guard) == 1 and source.count(lookup) == 1, (
+        "the source-mutation anchors moved; this probe no longer neuters what it claims"
+    )
+    mutated = source.replace(guard, "if False:").replace(
+        lookup, "target = Path(repo_map.get(declared_name, repo))"
+    )
+    assert mutated != source, "the neuter changed nothing"
+    module = types.ModuleType("close_row_revision_neutered")
+    module.__dict__.update(globals())
+    exec(compile(mutated, __file__, "exec"), module.__dict__)
+    return module
+
+def test_probe_a_declared_repo_whose_object_database_lacks_the_sha_FAILS(
+    tmp_path: Path,
+) -> None:
+    """Naming a repository does not make a revision exist in it.
+
+    The label IS declared and the repository IS real, so the only thing that can condemn
+    the row is the object database: the sha is absent from the sibling, and the message
+    must name the declared repository it was resolved against — otherwise a reader cannot
+    tell "wrong repo" from "fabricated sha".
+    """
+    sib, _ = _sibling_repo(tmp_path)
+    absent = _absent_sha(REPO)
+    row = _close(
+        1,
+        "2026-09-19T06:00:00Z",
+        f"Closed. receipts at head={absent} head_repo=sib board=closed",
+    )
+    problems, checked, reason, _ = close_row_revision_existence_problems(
+        [row], REPO, set(), {"sib": str(sib)}
+    )
+    assert checked == 1 and reason is None, (checked, reason)
+    assert problems, "a revision absent from its DECLARED repository must fail"
+    assert absent in problems[0] and "does not resolve" in problems[0], problems
+    assert str(sib) in problems[0], problems
+
+def test_probe_a_legacy_bare_row_resolving_in_a_sibling_is_PRINTED_not_failed(
+    tmp_path: Path,
+) -> None:
+    """The `n=620` shape: a TRUE row whose repair space is EMPTY, classified rather than
+    condemned.
+
+    The row declares NO `head_repo` — it was written before the token existed — and its
+    sha resolves in a declared sibling and nowhere here. Failing it would be a false RED
+    on a pushed, append-only row; dropping it silently would be the vacuous pass this
+    repo forbids. So it is PRINTED under the SAME `foreign-namespace:` class the gate
+    already uses for `n=95`, naming the sibling that DOES carry it, so the reader can
+    check the claim instead of taking it.
+    """
+    sib, sha = _sibling_repo(tmp_path)
+    row = _close(1, "2026-09-19T06:00:00Z", f"Closed. receipts at head={sha} board=closed")
+    problems, checked, reason, prints = close_row_revision_existence_problems(
+        [row], REPO, set(), {"sib": str(sib)}
+    )
+    assert (problems, checked, reason) == ([], 1, None), (problems, checked, reason)
+    assert any(
+        line.startswith(FOREIGN_NAMESPACE_MARKER) and "sib" in line for line in prints
+    ), prints
+    assert _count_prefix(prints, FOREIGN_NAMESPACE_MARKER) == 1, prints
+
+    # The OTHER direction, on the same population: with no map the row resolves NOWHERE
+    # and fails as it always did. Auto-classification must not become a general amnesty.
+    problems, _, _, prints = close_row_revision_existence_problems([row], REPO, set(), {})
+    assert problems and "does not resolve" in problems[0], problems
+    assert prints == [], prints
+
+def test_probe_a_bare_row_resolving_HERE_still_passes_with_a_map_declared(
+    tmp_path: Path,
+) -> None:
+    """The sibling arm must not tax the ordinary row: a factory that declares a map still
+    judges its own revisions against its OWN object database first."""
+    _sib, _ = _sibling_repo(tmp_path)
+    row = _close(
+        1,
+        "2026-09-19T06:00:00Z",
+        f"Closed. receipts at head={_resolvable_sha(REPO)} board=closed",
+    )
+    assert close_row_revision_existence_problems(
+        [row], REPO, set(), {"sib": str(tmp_path / "sib")}
+    ) == ([], 1, None, [])
+
+def test_probe_an_absent_repo_map_is_not_a_defect_but_a_MALFORMED_one_is(
+    tmp_path: Path,
+) -> None:
+    """Absence is the shipped state; a file that exists and cannot be read is a DEFECT.
+
+    A factory that declares no sibling is legitimate, so the map is OPTIONAL. But a map
+    that quietly fails to load reads exactly like no map at all, and would silently drop
+    the cross-repo arm — the vacuous-pass shape this repo forbids — so it FAILS.
+    """
+    assert load_repo_map(tmp_path / "nope.json") == ({}, [])
+
+    for body in ("{ not json", json.dumps({"repos": []})):
+        bad = tmp_path / f"bad-{abs(hash(body))}.json"
+        bad.write_text(body, encoding="utf-8")
+        found, problems = load_repo_map(bad)
+        assert found == {} and problems, (body, found, problems)
+        assert REPO_MAP_REL in problems[0], problems
+
+    # And through the gate's own entry point, so the leg is proven WIRED and not merely
+    # present: a synthetic tree whose map is unreadable FAILS rather than skipping.
+    tree = synthetic_tree(
+        tmp_path / "bad-map",
+        rows=[
+            _close(
+                1,
+                "2026-09-19T06:00:00Z",
+                "Closed. receipts at head=deadbeef985b0f1a6c8919c362a0a56ec7d0d42e.",
+            )
+        ],
+        invariants={INVARIANT_KEY: "2026-09-19T05:00:00Z"},
+    )
+    (tree / REPO_MAP_REL).write_text("{ not json", encoding="utf-8")
+    status, _, problems, _, _, _ = evaluate(tree)
+    assert status == "fail" and problems, (status, problems)
+    assert REPO_MAP_REL in problems[0], problems
 
 def main() -> int:
     """Script form: the same verdict, with the skip reason on STDOUT rather than in a

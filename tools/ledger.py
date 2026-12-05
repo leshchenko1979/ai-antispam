@@ -144,12 +144,15 @@ AUTHORIZED_ACTORS_BY_EVENT = AUTHORIZED_ACTORS_BY_EVENT
 from field_predicate import (
     declared_keys,
     declared_reclose,
+    declared_repo,
     declared_rework,
     declared_revision,
+    load_repo_map,
     mentions_reclose,
     declared_telemetry_provenance,
     declares_field,
     split_canonical_run,
+    REPO_MAP_REL,
 )
 
 # The reconstruction predicate — which rows are reconstructed claims and the interval
@@ -1499,6 +1502,42 @@ def cmd_append(args: argparse.Namespace) -> int:
                     "detail declares none. The token is read from the trailing run, so a "
                     "revision mentioned in prose does not satisfy it (#187)."
                 )
+            # AND A `head_repo=<label>` IT DECLARES MUST BE A DECLARED REPOSITORY (#173).
+            # The companion token exists because a close's receipts may live in a SIBLING
+            # checkout — `n=620` closes service-board `#170` at a real commit in
+            # `ai-antispam-outreach` — and the map of lawful labels is FACTORY DATA
+            # (`docs/ledger-repos.json`). A label the map does not carry is refused HERE
+            # because it is unwritable-by-construction: a row naming a repository this
+            # factory does not declare can be resolved by nothing, so it would reach the
+            # gate as a revision that exists nowhere. Fail closed, and NAME the lawful
+            # labels and the map path, so the author can repair the row before it lands
+            # rather than after a DEGRADED audit.
+            #
+            # NO RESOLUTION CHECK FOR A BARE `head=` HERE, deliberately: the write path
+            # does not ask git whether the sha exists. That would change every closer's
+            # behaviour (a lane closing work whose commit is not yet on this box, or one
+            # writing from a checkout without the sibling), and it is the GATE's job to
+            # judge history against an object database. This leg judges only what the row
+            # DECLARES about where its revision lives.
+            if args.event == "close" and declared_repo(args.detail) is not None:
+                _repo_map, _repo_map_problems = load_repo_map(REPO / REPO_MAP_REL)
+                if _repo_map_problems:
+                    sys.exit(
+                        "ledger append refused: this close declares head_repo=, but "
+                        f"{REPO_MAP_REL} could not be read — {_repo_map_problems[0]}. "
+                        "A declaration that cannot be loaded is indistinguishable from no "
+                        "declaration, so a lawful label cannot be told from an unlawful "
+                        "one."
+                    )
+                _label = declared_repo(args.detail)
+                if _label not in _repo_map:
+                    sys.exit(
+                        f"ledger append refused: head_repo={_label} is not a repository "
+                        f"this factory declares. The lawful labels are "
+                        f"{', '.join(sorted(_repo_map)) or '(none declared)'}, declared in "
+                        f"{REPO_MAP_REL}. Add the sibling there first, or drop the token "
+                        f"if the revision lives in this repository (#173)."
+                    )
         # AND THE ROW MUST DECLARE ITS REWORK DISPOSITION (#129). The close contract
         # above STATES one — its own words, "its contract carrying the board state
         # observed, `head=<sha>` and a rework disposition" — and until this refusal

@@ -510,6 +510,13 @@ DECLARATION_SURFACES: tuple[
      "entries are DECLARED subject renumbers (an old board number and its successor); "
      "the ledger gate reconciles them against the board, and neither half is a tree "
      "path a rename could strand"),
+    ("ledger-repos", "docs/ledger-repos.json", (),
+     "entries are SIBLING REPOSITORY labels keyed to a checkout path OUTSIDE this tree "
+     "(`repos` is a name -> path object, so a `field` probe would return its KEYS -- the "
+     "labels -- rather than a target). The path a label names is by definition not in "
+     "this tree, so a `path` probe would report every correct entry as a stale debt, the "
+     "false positive inverted; the label is reconciled by the close-row revision gate and "
+     "the write path, which both refuse a label this map does not carry"),
     ("ledger-retirements", "docs/ledger-retirements.json", (),
      "entries name LEDGER ROWS, and the ledger is append-only -- a row cannot be stranded"),
     ("ledger-schema-exemptions", "docs/ledger-schema-exemptions.json", (),

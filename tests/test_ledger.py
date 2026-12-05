@@ -1317,6 +1317,86 @@ def main() -> int:
               declared_revision(_rev_detail) == "0123456789abcdef0123456789abcdef01234567",
               _rev_detail[-90:])
 
+        print("\nthe close-row revision's REPOSITORY — declared at the WRITE PATH (#173)")
+        # A close's receipts may live in a SIBLING checkout: `n=620` closes service-board
+        # `#170` at a commit in `ai-antispam-outreach`, which this repository does not and
+        # should not carry. The companion token `head_repo=<label>` names the repository
+        # that resolves the revision, and the lawful labels are FACTORY DATA — the map at
+        # `docs/ledger-repos.json`, read from the tree the tool runs in.
+        #
+        # WHY THIS REFUSAL EXISTS AT ALL. The gate fails closed on an unknown label, but a
+        # gate is a reader of HISTORY: by the time it condemns the row the row is pushed
+        # and the ledger is append-only, so the repair space is EMPTY. The write path is
+        # the only place the token can be corrected for free, and a label the map does not
+        # carry is unwritable-by-construction — nothing can ever resolve it.
+        #
+        # THREE ARMS, and the third is the one a one-sided probe misses. The refusal must
+        # REJECT an unknown label, ACCEPT a declared one (otherwise a refusal that refused
+        # every `head_repo` would pass here), and PASS OVER a bare `head=` with no token at
+        # all — this leg judges what a row DECLARES about where its revision lives, and it
+        # deliberately does not ask git whether the sha exists, so it must not tax the
+        # ordinary close.
+        def stage_with_repos(name: str, body: str) -> Path:
+            tree = _fixture_repo(Path(tmp) / name)
+            (tree / "docs").mkdir(exist_ok=True)
+            (tree / "docs" / "ledger-repos.json").write_text(body, encoding="utf-8")
+            return tree
+
+        repo_tree = stage_with_repos(
+            "repos-declared", json.dumps({"repos": {"sib": "/tmp/sibling-checkout"}}))
+        repo_ledger = _ledger(repo_tree)
+        write_ledger(repo_ledger, ("intake", "#173"), ("claim", "#173"))
+        before_repos = hashlib.md5(repo_ledger.read_bytes()).hexdigest()
+        _HEX40 = "0123456789abcdef0123456789abcdef01234567"
+
+        r = run_in_tree(repo_tree, repo_ledger, "append", "--event", "close", "--rework", "none",
+                        "--actor", "hq", "--subject", "#173",
+                        "--detail", f"Closed. head={_HEX40} head_repo=ghost")
+        check("a close naming an UNDECLARED head_repo label is REFUSED",
+              r.returncode != 0, (r.stderr or r.stdout).strip()[:90])
+        check("and the refusal names the label, the lawful labels AND the map path",
+              all(part in (r.stderr + r.stdout)
+                  for part in ("head_repo=ghost", "sib", "docs/ledger-repos.json")),
+              (r.stderr or r.stdout).strip()[:200])
+        check("and it wrote NOTHING — the ledger is byte-identical by md5",
+              hashlib.md5(repo_ledger.read_bytes()).hexdigest() == before_repos,
+              f"{len(rows(repo_ledger))} row(s)")
+
+        # The accepting arm: the same row with a DECLARED label. Without it the probes above
+        # would pass on a refusal that rejected every close carrying the token.
+        r = run_in_tree(repo_tree, repo_ledger, "append", "--event", "close", "--rework", "none",
+                        "--actor", "hq", "--subject", "#173",
+                        "--detail", f"Closed. head={_HEX40} head_repo=sib")
+        check("a close naming a DECLARED head_repo label is ACCEPTED",
+              r.returncode == 0, (r.stderr or r.stdout).strip()[:90])
+
+        # The bare arm: no token, no map. The leg must not have grown a resolution check —
+        # a writer closing work whose commit is not on this box would be refused for a
+        # reason this refusal does not claim to judge (that is the GATE's job, against an
+        # object database).
+        bare_tree = _fixture_repo(Path(tmp) / "repos-absent")
+        bare_ledger = _ledger(bare_tree)
+        write_ledger(bare_ledger, ("intake", "#173"), ("claim", "#173"))
+        r = run_in_tree(bare_tree, bare_ledger, "append", "--event", "close", "--rework", "none",
+                        "--actor", "hq", "--subject", "#173", "--detail", f"Closed. head={_HEX40}")
+        check("a bare head= close with NO map at all is still ACCEPTED",
+              r.returncode == 0, (r.stderr or r.stdout).strip()[:90])
+
+        # Fail closed on a map that exists and cannot be read: a declaration that quietly
+        # fails to load is indistinguishable from no declaration, so a lawful label could
+        # not be told from an unlawful one.
+        broken_tree = stage_with_repos("repos-malformed", "{ not json")
+        broken_ledger = _ledger(broken_tree)
+        write_ledger(broken_ledger, ("intake", "#173"), ("claim", "#173"))
+        r = run_in_tree(broken_tree, broken_ledger, "append", "--event", "close", "--rework", "none",
+                        "--actor", "hq", "--subject", "#173",
+                        "--detail", f"Closed. head={_HEX40} head_repo=sib")
+        check("a MALFORMED repo map is REFUSED rather than read as no map",
+              r.returncode != 0 and "docs/ledger-repos.json" in (r.stderr + r.stdout),
+              (r.stderr or r.stdout).strip()[:160])
+        check("and that refusal wrote nothing either",
+              len(rows(broken_ledger)) == 2, f"{len(rows(broken_ledger))} row(s)")
+
         print("\nreconstructed claims — declared by token, printed, never collapsed")
         # The seam BOTH blocks below share: a staged COPY of the tree carrying its own
         # `docs/ledger-exemptions.json`. Defined here because the first probe that needs
