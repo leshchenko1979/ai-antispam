@@ -1,0 +1,107 @@
+name: Test Suite
+
+# A SECOND workflow, and it is a PARTITION of the trigger surface with
+# `deploy.yml`, not a duplicate of it.
+#
+# `deploy.yml` is the only workflow that runs pytest, and its `on.push.paths`
+# filter names the build inputs (`src/**`, `scripts/**`, `Dockerfile`,
+# `docker-compose.yml`, `uv.lock`, `config.yaml`, `certs/**`). Nothing in that
+# list is a path the SUITE READS, so a commit touching only `tests/**` or
+# `tools/**` matched no workflow and ran no CI at all — measured over twelve
+# consecutive commits (`993b61a..origin/main`) that landed after a red with
+# zero runs between them: `docs/ledger-repos.json`, `evidence/ledger.jsonl`,
+# `evidence/scores/2026-12-06-self-audit.md`, `registry/kit-exemptions.json`,
+# `tests/test_close_row_revision.py`, `tests/test_ledger.py`,
+# `tools/field_predicate.py`, `tools/hygiene.py`, `tools/ledger.py`.
+#
+# The fix is NOT to widen `deploy.yml`: its job BUILDS AND DEPLOYS, so adding
+# `tests/**` there would rebuild the image and restart production for a change
+# with no production code in it. The trigger surface is therefore split — the
+# build inputs stay with the build, and the population the suite READS gets a
+# workflow whose only job is to run the suite.
+#
+# The two filters must stay DISJOINT in spirit: a path here that also lives in
+# `deploy.yml` runs both workflows for one push, which is harmless (this one
+# deploys nothing) but means a failure here cannot be blamed on a build.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tests/**'
+      - 'tools/**'
+      - 'docs/**'
+      - 'evidence/**'
+      - 'registry/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'config.yaml'
+      - '.github/workflows/test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Copied VERBATIM from `deploy.yml`, and it must stay byte-identical to that
+  # copy: `tests/test_ci_test_workflow.py` reds if the two drift.
+  #
+  # Its numeric prefix IS `bot.id` under CI, because aiogram derives the id from
+  # the token — so the prefix is an ACTOR IDENTITY inside every test, and it
+  # must not equal any fixture's `*_ID` literal. It once did: `123456789` is
+  # `HUMAN_ID` in tests/handlers/test_status_handlers.py, so under CI
+  # `bot.id == HUMAN_ID` and an arm asking "was this the bot or a human?"
+  # answered *bot* for a human — inverting silently in the PASSING direction
+  # (measured on CI 43965695185: a human removal read as a self-leave, while the
+  # same test passed locally against the real token).
+  # tests/test_fixture_identity_collision.py now fails if any `*_ID` constant
+  # ever matches this prefix again. Move THIS value, never the constant.
+  #
+  # Collection aborts without it:
+  #   ValueError: BOT_TOKEN environment variable is required
+  BOT_TOKEN: "987654321:ABCdefGhIJKlmNoPQRsTUVwxyZ0123456789"
+
+jobs:
+  test:
+    # Single-homed on the canonical account, same as `deploy.yml`'s jobs: the
+    # clone pushes one commit to BOTH remotes, and the mirror's issue numbers
+    # are a different namespace. This job deploys nothing, but a second full
+    # suite run per push buys no signal and doubles the runner minutes.
+    if: github.repository == 'leshchenko1979/ai-antispam'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # Full history, and it is REQUIRED, not a convenience — the same
+          # reason `deploy.yml` carries this and not `fetch-depth: 1`.
+          # `tests/test_close_row_revision.py` resolves a revision named in a
+          # ledger row against this clone, and the rows name commits that are
+          # ANCESTORS of HEAD rather than HEAD itself. At depth 1 the clone
+          # holds exactly one commit, so every such reference is ABSENT and the
+          # gate reds on rows that are perfectly valid — measured: rows n=76,
+          # n=79, n=82 and n=88 all resolve in a full clone at the same sha and
+          # none resolve at depth 1.
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras --dev
+
+      # The SAME command and flags as `deploy.yml`'s test step, deliberately:
+      # "green" has to mean the same thing in both workflows, or a suite that
+      # passes here and fails there is read as an environment difference rather
+      # than as the defect it is.
+      #
+      # No lint/typecheck steps here: `uvx ruff check src` and `uvx ty check src`
+      # gate `src/`, which a tests-only push does not change, and `deploy.yml`
+      # already runs them on every push that does.
+      - name: Run tests
+        run: USE_SQLITE_TESTS=true uv run pytest --ignore=tests/integration -v --tb=short -x
