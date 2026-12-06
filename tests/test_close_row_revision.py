@@ -436,12 +436,30 @@ def close_row_revision_existence_problems(
                 )
                 continue
             target = Path(repo_map[declared_name])
-            if not _resolves(sha, target):
-                problems.append(
-                    f"n={n} declares {REVISION_KEY}{sha} with {REPO_KEY}={declared_name}, "
-                    f"which does not resolve to a commit in that declared repository "
-                    f"({target}) — a receipt must name a revision that exists"
+            if _resolves(sha, target):
+                continue
+            # A DECLARED sibling whose CHECKOUT IS ABSENT cannot judge this row either
+            # (#177). The bare-`head=` arm below already refuses to condemn a revision it
+            # could never read, but this arm reached its verdict without that guard,
+            # which made `head_repo=` STRICTLY WORSE than naming nothing: green on the
+            # host (checkout present), red on every CI runner (checkout absent) — #173
+            # recreated one surface over. ABSENT is a stated INABILITY TO JUDGE: never a
+            # pass (vacuous) and never a fail (condemning a row on a blind instrument).
+            if not (target / ".git").exists():
+                prints.append(
+                    f"{FOREIGN_NAMESPACE_MARKER} n={n} subject={row.get('subject')!r} -- "
+                    f"its receipts live in another repository: {REVISION_KEY}{sha} with "
+                    f"{REPO_KEY}={declared_name} does not resolve here, and that declared "
+                    f"sibling checkout ({target}) is ABSENT on this host, so this row is "
+                    f"NOT JUDGED here — a checkout that is not present cannot condemn a "
+                    f"revision it was never able to read"
                 )
+                continue
+            problems.append(
+                f"n={n} declares {REVISION_KEY}{sha} with {REPO_KEY}={declared_name}, "
+                f"which does not resolve to a commit in that declared repository "
+                f"({target}) — a receipt must name a revision that exists"
+            )
             continue
         if _resolves(sha, repo):
             continue
@@ -1379,6 +1397,45 @@ def test_probe_a_declared_repo_whose_object_database_lacks_the_sha_FAILS(
     assert problems, "a revision absent from its DECLARED repository must fail"
     assert absent in problems[0] and "does not resolve" in problems[0], problems
     assert str(sib) in problems[0], problems
+
+def test_probe_a_declared_repo_whose_CHECKOUT_IS_ABSENT_is_PRINTED_not_judged(
+    tmp_path: Path,
+) -> None:
+    """Naming a repository must not make a row STRICTLY WORSE than naming none (#177).
+
+    The bare-`head=` arm already refuses to condemn a revision it could never read, and
+    prints it as not-judged when the declared checkout is absent. The DECLARED arm
+    originally reached its verdict without that guard, so `head_repo=<label>` produced a
+    PROBLEM on every host lacking that checkout -- green on the factory host, red on every
+    CI runner, which is #173 recreated one surface over and blocks the deploy path.
+
+    The bound is stated so it is not oversold: while the checkout is absent this arm can
+    only say "not judged here". A PRESENT checkout that lacks the sha still FAILS, and an
+    UNKNOWN label still FAILS CLOSED -- both pinned by the tests above.
+    """
+    absent_map = {"sib": str(tmp_path / "declared-checkout-that-does-not-exist")}
+    row = _close(
+        1,
+        "2026-09-19T06:00:00Z",
+        "Closed. receipts at head=deadbeef head_repo=sib board=closed",
+    )
+    problems, checked, reason, prints = close_row_revision_existence_problems(
+        [row], REPO, set(), absent_map
+    )
+    assert (problems, checked, reason) == ([], 1, None), (problems, checked, reason)
+    assert _count_prefix(prints, FOREIGN_NAMESPACE_MARKER) == 1, prints
+    assert "ABSENT" in prints[0] and "sib" in prints[0], prints
+
+    # The OTHER direction on the same row: the checkout EXISTS but does not carry the
+    # sha, so the row is judged and condemned. "Not judged" must not become a general
+    # amnesty the moment a checkout happens to be missing.
+    sib, _ = _sibling_repo(tmp_path)
+    problems, _, _, prints = close_row_revision_existence_problems(
+        [row], REPO, set(), {"sib": str(sib)}
+    )
+    assert problems and "does not resolve" in problems[0], problems
+    assert prints == [], prints
+
 
 def test_probe_a_legacy_bare_row_resolving_in_a_sibling_is_PRINTED_not_failed(
     tmp_path: Path,
