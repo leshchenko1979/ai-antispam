@@ -2288,25 +2288,6 @@ def execute_mechanical_gates(repo_root: Path) -> list[dict[str, Any]]:
     if (repo_root / "tests/test_cadence_exemption_leg.py").is_file():
         gates_to_run.append([gate_python(), "tests/test_cadence_exemption_leg.py"])
 
-    # 20. The CADENCE EXEMPTION LEG (#181) -- the crosscheck above and the cadence verdict leg
-    # read the SAME fact (a scorecard artifact with no self-audit row) and disagreed about it:
-    # the crosscheck admitted a dated hole from `docs/cadence-crosscheck-exemptions.json` and
-    # stayed green, while `check_cadence_integrity` did not read that table at all and let the
-    # admitted day red `judge_gates`. Measured 2026-12-13: 66 of 66 gates PASS, 0 FAIL, 0 SKIP,
-    # and the verdict was DEGRADED purely from `Cadence Status HOLE 2026-12-11` -- a day already
-    # admitted (artifact_commit 1673847), which then reded every audit through 2026-12-17 while
-    # a GENUINE new failure in that window would have been indistinguishable from it. This gate
-    # holds BOTH directions: an admitted hole must stop reding the verdict AND must stay named
-    # in the label (visible debt, not forgiveness), an unadmitted hole must still red it, and an
-    # exemption must never excuse a clock older than 30h. Its bite proof neuters the split each
-    # way over the same fixtures, so a blanket mute cannot pass it.
-    #
-    # SCRIPT-form, matching #16-#19: `main()` under a `__main__` guard, no module-level
-    # `def test_*`. Every arm stages a THROWAWAY `evidence/` + `docs/` tree under a temp
-    # directory and passes `--exemptions`, so it never reads this factory's live table.
-    if (repo_root / "tests/test_cadence_exemption_leg.py").is_file():
-        gates_to_run.append([gate_python(), "tests/test_cadence_exemption_leg.py"])
-
     # The commit-citation clause. SCRIPT-MODE (0 test functions collected, `__main__` present),
     # so a script registration is the honest form -- and unlike the cron gate this one is NOT
     # vacuous: it prints "examined N commit(s)" and exits 1 on an unexcused violation.
