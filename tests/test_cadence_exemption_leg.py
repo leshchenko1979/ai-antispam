@@ -319,7 +319,7 @@ def leg_surface() -> None:
     check(
         "surface — the crosscheck gate delegates to audit.load_cadence_exemptions",
         "audit.load_cadence_exemptions" in gate,
-        "the gate still parses the table itself (two readers for one table)",
+        "the gate must CALL the shared loader, never re-parse the table",
     )
 
 def main(argv: list[str] | None = None) -> int:
