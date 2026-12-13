@@ -103,45 +103,15 @@ def ledger_run_dates(ledger_path: Path, problems: list[str]) -> set[str]:
 def load_exemptions(path: Path, problems: list[str]) -> dict[str, str]:
     """`date -> reason` from the factory's exemption table; malformed entries FAIL by name.
 
-    The live table is read; its `.example.json` skeleton is the fallback, so a bootstrapped
-    factory that has not yet admitted anything reads as "no exemptions" rather than as "no
-    surface" (#112's shape). Every entry must carry a non-blank `reason` and a non-blank
-    `empty_repair_space`: an exemption that does not say why the repair space is empty is an
-    exempt-by-silence, the class n=571 names.
+    DELEGATES to `audit.load_cadence_exemptions` -- the ONE loader for this table (#181). The
+    cadence verdict leg reads the same table to stop an admitted hole reding the verdict
+    forever, so a second copy here is exactly the "one field, one predicate" defect this repo
+    names: two parsers agree until an entry shape changes and then one silently reads nothing.
+    The `problems` list keeps the gate's own reporting contract (a malformed entry is a FAIL
+    naming it, never a silent skip), and the `.example.json` fallback stays the loader's, so a
+    bootstrapped factory reads as "no exemptions" rather than "no surface".
     """
-    if not path.is_file():
-        skeleton = path.with_name("cadence-crosscheck-exemptions.example.json")
-        if not skeleton.is_file():
-            return {}
-        path = skeleton
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        problems.append(f"{path}: unreadable exemption table ({exc})")
-        return {}
-    entries = data.get("exemptions")
-    if not isinstance(entries, list):
-        problems.append(f"{path}: `exemptions` is not a list; the table cannot be read")
-        return {}
-    out: dict[str, str] = {}
-    for entry in entries:
-        if not isinstance(entry, dict):
-            problems.append(f"{path}: exemption entry is not an object: {entry!r}")
-            continue
-        date = entry.get("date")
-        if not isinstance(date, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
-            problems.append(f"{path}: exemption carries no `YYYY-MM-DD` date: {entry!r}")
-            continue
-        reason = str(entry.get("reason") or "").strip()
-        repair = str(entry.get("empty_repair_space") or "").strip()
-        if not reason:
-            problems.append(f"{path}: exemption for {date} carries NO REASON (exempt-by-silence)")
-            continue
-        if not repair:
-            problems.append(f"{path}: exemption for {date} states no EMPTY REPAIR SPACE")
-            continue
-        out[date] = reason
-    return out
+    return audit.load_cadence_exemptions(path, problems)
 
 def _parse_args(argv: list[str]) -> tuple[Path, Path, Path, str, list[str]]:
     """`--scores`, `--ledger`, `--exemptions`, `--own-run-date`; anything else is a usage error.

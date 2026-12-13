@@ -2269,6 +2269,44 @@ def execute_mechanical_gates(repo_root: Path) -> list[dict[str, Any]]:
             [gate_python(), "tests/test_audit_cadence_artifact_crosscheck.py"]
         )
 
+    # 20. THE CADENCE EXEMPTION LEG (#181) -- the crosscheck above and the cadence verdict leg
+    # read the SAME fact (a scorecard artifact with no self-audit row) and disagreed about it:
+    # the crosscheck admitted a dated hole from `docs/cadence-crosscheck-exemptions.json` and
+    # stayed green, while `check_cadence_integrity` did not read that table at all and let the
+    # admitted day red `judge_gates`. Measured 2026-12-13: 66 of 66 gates PASS, 0 FAIL, 0 SKIP,
+    # and the verdict was DEGRADED purely from `Cadence Status HOLE 2026-12-11` -- a day already
+    # admitted (artifact_commit 1673847), which reded every audit through 2026-12-17 while a
+    # GENUINE new failure in that window would have been indistinguishable from it. This gate
+    # holds BOTH directions: an admitted hole must stop reding the verdict AND must stay NAMED in
+    # the label (visible debt, not forgiveness), an unadmitted hole must still red it, and an
+    # exemption must never excuse a clock older than 30h. Its bite proof neuters the split each
+    # way over the same fixtures, so a blanket mute cannot pass it.
+    #
+    # SCRIPT-form, matching #16-#19: `main()` under a `__main__` guard, no module-level
+    # `def test_*`. Every arm stages a THROWAWAY `evidence/` + `docs/` tree under a temp
+    # directory and passes its own `--exemptions`, so it never reads this factory's live table.
+    if (repo_root / "tests/test_cadence_exemption_leg.py").is_file():
+        gates_to_run.append([gate_python(), "tests/test_cadence_exemption_leg.py"])
+
+    # 20. The CADENCE EXEMPTION LEG (#181) -- the crosscheck above and the cadence verdict leg
+    # read the SAME fact (a scorecard artifact with no self-audit row) and disagreed about it:
+    # the crosscheck admitted a dated hole from `docs/cadence-crosscheck-exemptions.json` and
+    # stayed green, while `check_cadence_integrity` did not read that table at all and let the
+    # admitted day red `judge_gates`. Measured 2026-12-13: 66 of 66 gates PASS, 0 FAIL, 0 SKIP,
+    # and the verdict was DEGRADED purely from `Cadence Status HOLE 2026-12-11` -- a day already
+    # admitted (artifact_commit 1673847), which then reded every audit through 2026-12-17 while
+    # a GENUINE new failure in that window would have been indistinguishable from it. This gate
+    # holds BOTH directions: an admitted hole must stop reding the verdict AND must stay named
+    # in the label (visible debt, not forgiveness), an unadmitted hole must still red it, and an
+    # exemption must never excuse a clock older than 30h. Its bite proof neuters the split each
+    # way over the same fixtures, so a blanket mute cannot pass it.
+    #
+    # SCRIPT-form, matching #16-#19: `main()` under a `__main__` guard, no module-level
+    # `def test_*`. Every arm stages a THROWAWAY `evidence/` + `docs/` tree under a temp
+    # directory and passes `--exemptions`, so it never reads this factory's live table.
+    if (repo_root / "tests/test_cadence_exemption_leg.py").is_file():
+        gates_to_run.append([gate_python(), "tests/test_cadence_exemption_leg.py"])
+
     # The commit-citation clause. SCRIPT-MODE (0 test functions collected, `__main__` present),
     # so a script registration is the honest form -- and unlike the cron gate this one is NOT
     # vacuous: it prints "examined N commit(s)" and exits 1 on an unexcused violation.
@@ -2599,6 +2637,100 @@ def latest_scorecard_date(scores_dir: Path) -> str | None:
     dates = scorecard_dates(scores_dir)
     return dates[-1] if dates else None
 
+# The factory's DATED ADMISSION table for cadence holes. TWO readers consult this one fact --
+# the crosscheck gate (`tests/test_audit_cadence_artifact_crosscheck.py`) and the verdict leg
+# in `check_cadence_integrity` -- and they must agree about it, so the loader lives HERE and
+# the gate calls it. A second copy is the "one field, one predicate" defect this repo names:
+# two parsers agree until an entry shape changes, and then one silently reads nothing. Before
+# #181 the disagreement was not parser drift but a MISSING reader: the crosscheck excused the
+# 2026-12-11 day as visible debt while the verdict counted it as a hole, so 66 of 66 gates
+# PASSED and the audit still read DEGRADED for the whole 7-day lookback window.
+CADENCE_EXEMPTIONS_REL = "docs/cadence-crosscheck-exemptions.json"
+
+def cadence_exemptions_path(scores_dir: Path | None) -> Path:
+    """The exemption table belonging to the TREE `scores_dir` sits in.
+
+    Anchored to the scores directory (`<root>/evidence/scores`), never to the process cwd and
+    never to this module's own root: a fixture that stages `<tmp>/evidence/scores` therefore
+    reads `<tmp>/docs/...`, which does not exist, and falls through to the `.example.json`
+    skeleton -- so a fixture run reads "no exemptions" and can NEVER pick up this factory's
+    live admissions. The live run reads the live table by the same rule, with nothing passed.
+    """
+    root = scores_dir.parent.parent if scores_dir is not None else REPO_ROOT
+    return root / CADENCE_EXEMPTIONS_REL
+
+def load_cadence_exemptions(
+    path: Path, problems: list[str] | None = None
+) -> dict[str, str]:
+    """`date -> reason` from the factory's exemption table; malformed entries FAIL by name.
+
+    An exemption is a DATED, ATTRIBUTED admission that a scorecard artifact exists whose
+    ledger handoff row never landed -- never a convenience and never a mute. Every entry must
+    carry a non-blank `reason` and a non-blank `empty_repair_space`: an entry that does not say
+    why the repair space is empty is an exempt-by-silence, the class n=571 names. So a
+    malformed entry is REPORTED through `problems` and is NOT admitted to the returned map --
+    dropping it in silence would forgive nothing while reading as though it had, and admitting
+    it would grant a mute nobody justified.
+
+    A missing table falls back to its `.example.json` skeleton, so a bootstrapped factory that
+    has admitted nothing reads as "no exemptions" rather than as "no surface" (#112's shape).
+    Neither file present is the empty state, and not a problem.
+
+    These are the crosscheck gate's own validation semantics, MOVED here rather than copied:
+    that gate now calls this function, so the table has one reader in the tree.
+    """
+    if problems is None:
+        problems = []
+    if not path.is_file():
+        skeleton = path.with_name("cadence-crosscheck-exemptions.example.json")
+        if not skeleton.is_file():
+            return {}
+        path = skeleton
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        problems.append(f"{path}: unreadable exemption table ({exc})")
+        return {}
+    entries = data.get("exemptions")
+    if not isinstance(entries, list):
+        problems.append(f"{path}: `exemptions` is not a list; the table cannot be read")
+        return {}
+    out: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            problems.append(f"{path}: exemption entry is not an object: {entry!r}")
+            continue
+        date = entry.get("date")
+        if not isinstance(date, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            problems.append(f"{path}: exemption carries no `YYYY-MM-DD` date: {entry!r}")
+            continue
+        reason = str(entry.get("reason") or "").strip()
+        repair = str(entry.get("empty_repair_space") or "").strip()
+        if not reason:
+            problems.append(f"{path}: exemption for {date} carries NO REASON (exempt-by-silence)")
+            continue
+        if not repair:
+            problems.append(f"{path}: exemption for {date} states no EMPTY REPAIR SPACE")
+            continue
+        out[date] = reason
+    return out
+
+def split_cadence_holes(
+    holes: list[str], exemptions: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """`(excused, unexcused)` -- the ONE place the admission table meets the hole set.
+
+    An excused day is still a HOLE and every surface keeps naming it: it is admitted debt
+    with an empty repair space, and the ledger is append-only with no `--ts`, so the row it
+    lacks can never be written truthfully. What it must stop doing is reding the verdict
+    forever -- measured #181: one admitted 2026-12-11 hole reded every daily audit from
+    2026-12-12 through 2026-12-17 with all 66 gates green, so a GENUINE new cadence failure
+    inside that window was indistinguishable from the admitted one.
+    """
+    excused = [d for d in holes if d in exemptions]
+    unexcused = [d for d in holes if d not in exemptions]
+    return excused, unexcused
+
 def find_cadence_holes(
     row_dates: set[str], artifact_dates: list[str], latest_artifact: str | None
 ) -> list[str]:
@@ -2645,14 +2777,31 @@ def render_cadence_label(stats: dict[str, Any]) -> str:
     A `hole` label carries the DAYS it names: a state word alone would tell a reader that
     something is missing without saying which handoffs, which is the same silence the state
     was added to break (#124).
+
+    An EXCUSED hole (#181) is printed on the label of EVERY state it can appear in, never
+    folded away: the exemption table's own `_note` calls an entry "visible debt, not
+    forgiveness", so a held day with an admitted hole reads `HELD · excused 2026-12-11
+    (admitted, empty repair space)` -- the reader still sees the debt, while the verdict
+    stops reding for a day that has no repair space left to spend. When an UNEXCUSED hole
+    survives, the state stays `hole` and the label carries BOTH populations, so a genuine
+    new failure is never hidden behind an admitted one.
     """
     state = stats.get("state")
     if state is None:
         state = "held" if stats.get("cadence_held") else "missed_run"
     label = CADENCE_STATE_LABEL.get(state, "MISSED")
     holes = stats.get("holes") or []
-    if state == "hole" and holes:
-        return f"{label} {render_cadence_holes(holes)}"
+    unexcused = stats.get("holes_unexcused")
+    if unexcused is None:
+        # A caller that predates #181 (or a hand-built stats dict) names no split: every
+        # hole it carries is unexcused, which is exactly the pre-#181 reading.
+        unexcused = holes
+    named = unexcused if unexcused else holes
+    if state == "hole" and named:
+        label = f"{label} {render_cadence_holes(named)}"
+    excused = stats.get("holes_excused") or []
+    if excused:
+        label = f"{label} · excused {', '.join(excused)} (admitted, empty repair space)"
     return label
 
 def render_record_counts(stats: dict[str, Any]) -> str:
@@ -2687,6 +2836,7 @@ def check_cadence_integrity(
     ledger_path: Path,
     scores_dir: Path | None = None,
     own_run_date: str | None = None,
+    exemptions_path: Path | None = None,
 ) -> dict[str, Any]:
     """Check whether recurring processes ran according to declared schedule.
 
@@ -2711,6 +2861,30 @@ def check_cadence_integrity(
     yet, and every day since the #124 fix (n>=269) carried the same false red. The day is
     still caught: on the next run it is no longer "own", and the lookback window keeps it
     in scope for the full 7 days.
+
+    THE ADMISSION TABLE (#181). A hole with an empty repair space -- the ledger is
+    append-only and `append` has no `--ts`, so the missing row can never be written
+    truthfully -- was admitted in `docs/cadence-crosscheck-exemptions.json` and excused by
+    the crosscheck gate, while THIS leg counted it as a hole and reded the verdict for the
+    full lookback window. Measured 2026-12-13: 66 of 66 gates PASS, 0 FAIL, 0 SKIP, and the
+    audit read DEGRADED purely from `Cadence Status HOLE 2026-12-11` -- a day already
+    admitted (artifact_commit 1673847). So the holes are SPLIT against the same table the
+    crosscheck reads (`load_cadence_exemptions`, one loader for one table):
+
+    * `holes` -- every hole found, excused and not, unchanged in meaning;
+    * `holes_excused` -- the admitted ones; they stop contributing to `cadence_held` but stay
+      NAMED in `state` and in `render_cadence_label`, because the table's own `_note` calls
+      an entry "visible debt, not forgiveness";
+    * `holes_unexcused` -- the remainder, which red the verdict exactly as before, so a
+      genuine new failure inside an admitted window is not masked by it.
+
+    Staleness is NEVER excused: `hours_diff <= 30.0` is computed before any exemption is
+    consulted and an admitted hole cannot make a stale clock read fresh.
+
+    `exemptions_path` defaults to the table belonging to the tree `scores_dir` sits in
+    (`cadence_exemptions_path`), so a fixture reads its own throwaway table and never this
+    factory's live one. Malformed entries are reported in `exemption_problems` rather than
+    silently dropped, and are not admitted.
     """
     latest_artifact = latest_scorecard_date(scores_dir) if scores_dir is not None else None
     artifact_dates = scorecard_dates(scores_dir) if scores_dir is not None else []
@@ -2722,6 +2896,15 @@ def check_cadence_integrity(
     # today's dropped handoff into a "missed run"). Only the hole set needs the run's own day
     # removed, because that is the one comparison that reads the artifact as a missing row.
     hole_dates = [d for d in artifact_dates if d != own_run_date] if own_run_date else artifact_dates
+    # #181: the SAME admission table the crosscheck gate reads, loaded ONCE here. Its default
+    # is the table belonging to the tree `scores_dir` sits in, so a fixture that stages its own
+    # `<tmp>/evidence/scores` reads `<tmp>/docs/...` and can never pick up this factory's live
+    # admissions. A malformed entry is reported, never silently dropped, and never admitted.
+    exemption_problems: list[str] = []
+    exemptions = load_cadence_exemptions(
+        exemptions_path if exemptions_path is not None else cadence_exemptions_path(scores_dir),
+        exemption_problems,
+    )
     if not ledger_path.is_file():
         return {
             "cadence_held": False,
@@ -2735,6 +2918,10 @@ def check_cadence_integrity(
             "record_rejected_detail": [],
             "artifact_latest_date": latest_artifact,
             "holes": [],
+            "holes_excused": [],
+            "holes_unexcused": [],
+            "exemptions_read": len(exemptions),
+            "exemption_problems": exemption_problems,
         }
 
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -2751,6 +2938,16 @@ def check_cadence_integrity(
     }
 
     holes = find_cadence_holes(row_dates, hole_dates, latest_artifact)
+    # The split is taken BEFORE any branch, so every return carries the same three keys: the
+    # full hole set, the admitted subset, and the remainder that still reds the verdict.
+    holes_excused, holes_unexcused = split_cadence_holes(holes, exemptions)
+    hole_split = {
+        "holes": holes,
+        "holes_excused": holes_excused,
+        "holes_unexcused": holes_unexcused,
+        "exemptions_read": len(exemptions),
+        "exemption_problems": exemption_problems,
+    }
 
     if not last_ts:
         return {
@@ -2759,28 +2956,35 @@ def check_cadence_integrity(
             "state": "held",
             **counts,
             "artifact_latest_date": latest_artifact,
-            "holes": holes,
+            **hole_split,
         }
 
     try:
         t_last = datetime.datetime.fromisoformat(last_ts.replace("Z", "+00:00"))
         hours_diff = (now - t_last).total_seconds() / 3600.0
-        # Expected daily cadence: interval <= 30 hours
+        # Expected daily cadence: interval <= 30 hours. STALENESS IS NEVER EXCUSED: this is
+        # computed from the clock alone and an admitted hole cannot make a stale clock fresh
+        # (#181 arm 3).
         cadence_held = hours_diff <= 30.0
         if cadence_held:
             # A hole is invisible to the staleness clock: two healthy rows can bracket a day
-            # whose handoff never landed. This is #124 leg A -- the state must name it.
-            state = "hole" if holes else "held"
+            # whose handoff never landed. This is #124 leg A -- the state must name it. An
+            # EXCUSED hole still names itself (`hole` state) only while an unexcused one
+            # survives beside it; when every hole is admitted the state reads `held` and the
+            # excused days are printed by the label instead (#181).
+            state = "hole" if holes_unexcused else "held"
         else:
             state = classify_stale_cadence(last_ts, latest_artifact)
         return {
-            "cadence_held": cadence_held and not holes,
+            # Only the UNEXCUSED remainder reds the verdict: an admitted day with an empty
+            # repair space stops counting here, while a genuine new hole still counts.
+            "cadence_held": cadence_held and not holes_unexcused,
             "hours_since_last_run": round(hours_diff, 1),
             "last_run_ts": last_ts,
             "state": state,
             **counts,
             "artifact_latest_date": latest_artifact,
-            "holes": holes,
+            **hole_split,
         }
     except Exception:
         return {
