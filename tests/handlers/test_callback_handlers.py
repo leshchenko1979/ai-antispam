@@ -321,6 +321,13 @@ async def test_handle_spam_confirm_callback_delete_failure_logs_title_username(
 
         assert result == "callback_spam_message_deleted"
 
+        # #183 — "already deleted" must NOT be rendered as a permission problem.
+        # The bot had the right; the message was already gone. The card used to
+        # tell the owner to grant 'Delete Messages', which was false.
+        rendered = mock_bot.edit_message_text.call_args.kwargs["text"]
+        assert "already deleted" in rendered.replace("—", "-")
+        assert "Delete Messages" not in rendered
+
     assert any(
         "delete spam message already resolved" in r.getMessage()
         for r in caplog.records
@@ -379,6 +386,72 @@ async def test_callback_delete_permission_error_answers_user_with_error():
         assert result is not None
         # callback.answer should have been called with error text
         assert callback.answer.called
+
+
+# =========================================================================
+# #183 — the three delete outcomes must be distinguishable in the UI
+#
+# "already gone" and "no permission" were both rendered as the permission
+# text, so the owner was told to grant a right that was never missing. This
+# is the POSITIVE CONTROL for the leg above: with the permission hook firing
+# and no extra_check matching, the permission text MUST appear. Together the
+# two legs prove the branch discriminates rather than keying on one value.
+# =========================================================================
+@pytest.mark.asyncio
+async def test_callback_delete_permission_error_renders_permission_text():
+    """A genuine permission refusal still renders the permission instruction (#183)."""
+    from aiogram.exceptions import TelegramBadRequest
+
+    from src.app.common.telegram_errors import is_permission_error
+
+    callback = AsyncMock(spec=CallbackQuery)
+    callback.data = "delete_spam_message:12345:67890:111"
+    callback.from_user = User(id=999, is_bot=False, first_name="Admin")
+    callback.message = AsyncMock(spec=Message)
+    callback.message.chat = Chat(id=-1001234567890, type="supergroup")
+    callback.message.message_id = 222222
+    callback.message.text = "⚠️ INTRUSION! Violator: @spammer"
+
+    err = TelegramBadRequest(
+        method=MagicMock(),
+        message="Bad Request: not enough rights to delete this message",
+    )
+    # Positive control: the instrument must be able to see the class it targets.
+    assert is_permission_error(err), (
+        "probe string is not classified as a permission error — the leg would "
+        "pass vacuously"
+    )
+
+    with (
+        patch("src.app.handlers.callback_handlers.bot") as mock_bot,
+        patch(
+            "src.app.handlers.callback_handlers.get_admin",
+            new_callable=AsyncMock,
+            return_value=MagicMock(is_active=True, language_code="en"),
+        ),
+        patch(
+            "src.app.handlers.callback_handlers.get_group",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "src.app.handlers.callback_handlers.confirm_pending_example_as_spam",
+            new_callable=AsyncMock,
+        ),
+        patch(
+            "src.app.handlers.callback_handlers.ban_user_for_spam",
+            new_callable=AsyncMock,
+        ),
+    ):
+        mock_bot.delete_message = AsyncMock(side_effect=err)
+        mock_bot.edit_message_text = AsyncMock()
+
+        result = await handle_spam_confirm_callback(callback)
+
+    assert result == "callback_spam_message_deleted"
+    rendered = mock_bot.edit_message_text.call_args.kwargs["text"]
+    assert "Delete Messages" in rendered
+    assert "already deleted" not in rendered
 
 
 # =========================================================================

@@ -52,13 +52,15 @@ def telegram_action(
     on_permission_error: Callable[[Exception], Awaitable[None]] | None = None,
     on_target_admin: Callable[[Exception], Awaitable[None]] | None = None,
     on_group_inaccessible: Callable[[Exception], Awaitable[None]] | None = None,
+    on_already_resolved: Callable[[Exception], Awaitable[None]] | None = None,
 ) -> Callable:
     """Decorator: standardizes exception handling for Telegram moderator API calls.
 
     Catches:
     - (TelegramBadRequest, TelegramForbiddenError):
         * group_inaccessible → no-op (group is gone), `on_group_inaccessible` hook
-        * extra_checks match → no-op (e.g. message already deleted)
+        * extra_checks match → no-op (e.g. message already deleted),
+          `on_already_resolved` hook
         * target is an admin → INFO, no traceback, `on_target_admin` hook
         * on_permission_error → call async callback (for UI feedback)
         * else → log warning
@@ -101,6 +103,8 @@ def telegram_action(
                             action_name,
                             e,
                         )
+                        if on_already_resolved is not None:
+                            await on_already_resolved(e)
                         return
                 if is_target_admin_error(e):
                     # Expected, not a failure: the target is an admin of this

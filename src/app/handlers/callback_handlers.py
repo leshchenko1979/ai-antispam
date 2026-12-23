@@ -402,26 +402,33 @@ async def handle_spam_confirm_callback(callback: CallbackQuery) -> str:
 
         from .handle_spam import telegram_action
 
-        delete_succeeded = False
+        delete_outcome = "failed"  # deleted | already_gone | no_permission | failed
 
         async def _notify_perm_error_cb(_e):
+            nonlocal delete_outcome
+            delete_outcome = "no_permission"
             await _answer_safe(
                 callback, t(lang, "callback.delete_no_permission"), show_alert=True
             )
+
+        async def _mark_already_gone_cb(_e):
+            nonlocal delete_outcome
+            delete_outcome = "already_gone"
 
         @telegram_action(
             "delete spam message",
             extra_checks=(is_message_not_found_error,),
             on_permission_error=_notify_perm_error_cb,
+            on_already_resolved=_mark_already_gone_cb,
         )
         async def _delete_cb():
-            nonlocal delete_succeeded
+            nonlocal delete_outcome
             await bot.delete_message(chat_id, message_id)
-            delete_succeeded = True
+            delete_outcome = "deleted"
 
         await _delete_cb()
 
-        if delete_succeeded:
+        if delete_outcome == "deleted":
             await _answer_safe(callback, f"✅ {t(lang, 'callback.spam_deleted')}")
 
         await confirm_pending_example_as_spam(
@@ -439,12 +446,24 @@ async def handle_spam_confirm_callback(callback: CallbackQuery) -> str:
             existing_text = (
                 getattr(msg, "html_text", None) or msg.text or msg.caption or ""
             )
-            if delete_succeeded:
+            if delete_outcome == "deleted":
                 updated_text = (
                     f"{existing_text}\n\n✅ <b>{t(lang, 'callback.spam_deleted')}</b>"
                 )
-            else:
+            elif delete_outcome == "already_gone":
+                # The message was already removed (by hand or by another admin)
+                # before this tap. Nothing is wrong: the spam is gone and the
+                # bot never needed the right. Telling the owner to grant
+                # 'Delete Messages' here was a false instruction (#183).
+                updated_text = (
+                    f"{existing_text}\n\n✅ <b>{t(lang, 'callback.already_deleted')}</b>"
+                )
+            elif delete_outcome == "no_permission":
                 updated_text = f"{existing_text}\n\n⚠️ <b>{t(lang, 'callback.delete_no_permission')}</b>"
+            else:
+                # Unexpected failure (network, flood wait, unknown refusal).
+                # Do NOT blame a permission that was never the problem (#183).
+                updated_text = f"{existing_text}\n\n❌ <b>{t(lang, 'callback.delete_failed')}</b>"
             try:
                 await bot.edit_message_text(
                     chat_id=msg.chat.id,
