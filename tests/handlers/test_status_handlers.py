@@ -38,6 +38,22 @@ def roster_sync(monkeypatch):
     monkeypatch.setattr(status_handlers, "sync_group_administrators", mock)
     return mock
 
+
+@pytest.fixture(autouse=True)
+def roster_read(monkeypatch):
+    """`_handle_bot_added` reads the admin roster to address the no-rights DM (#185).
+
+    Same reason as `roster_sync`: the real read is a live `getChatAdministrators`
+    call, and the handler swallows its failure — so an unmocked test would pass
+    while quietly making a network call. Only that one method is replaced: the
+    rest of `bot` stays real for the tests that patch its other methods.
+    """
+    from src.app.handlers import status_handlers
+
+    mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(status_handlers.bot, "get_chat_administrators", mock)
+    return mock
+
 BOT_ID = 7574715711
 HUMAN_ID = 123456789
 DISCUSSION_ID = -1001800163907  # linked discussion supergroup (Valeri trace shape)
@@ -203,6 +219,190 @@ class TestIsAutoAddDiscussionUpdate:
         assert (
             await self._detect(_event(old_status="member", new_status="left")) is False
         )
+
+
+class TestAddPathRightsNotificationAudience:
+    """#185: the add-path no-rights DM goes to the whole roster, not one seat.
+
+    Measured 2026-12-29 on -1001846673305: bot added as a plain `member`, 4
+    admin seats on the roster, and exactly ONE private delivery — to the adder.
+    The group's paying admin (632 stars) was never told about the checkbox, and
+    the 7-day grace clock had already started.
+    """
+
+    def _admins(self, *ids: int) -> list[MagicMock]:
+        return [
+            MagicMock(user=User(id=i, is_bot=False, first_name=f"A{i}")) for i in ids
+        ]
+
+    @pytest.mark.asyncio
+    async def test_every_human_admin_is_notified(self, roster_read):
+        """Four seats on the roster -> the notify call carries all four."""
+        adder, payer, third, fourth = (7737676712, 6794768501, 500761740, 259469963)
+        roster_read.return_value = self._admins(adder, payer, third, fourth)
+        mock_notify = AsyncMock()
+
+        with (
+            patch(
+                "src.app.handlers.status_handlers.update_group_admins",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers.set_no_rights_detected_at",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers._notify_admins_about_rights",
+                mock_notify,
+            ),
+        ):
+            from src.app.handlers.status_handlers import _handle_bot_added
+
+            await _handle_bot_added(
+                _real_event(from_id=adder, old_status="left", new_status="member"),
+                DISCUSSION_ID,
+                adder,
+                "Discussion",
+                "member",
+            )
+
+        mock_notify.assert_awaited_once()
+        assert mock_notify.await_args.args[3] == [adder, payer, third, fourth]
+
+    @pytest.mark.asyncio
+    async def test_bots_and_anonymous_admin_excluded(self, roster_read):
+        """The roster filter drops bot seats and the anonymous-admin id."""
+        roster_read.return_value = [
+            *self._admins(HUMAN_ID),
+            MagicMock(user=User(id=999, is_bot=True, first_name="SomeBot")),
+            MagicMock(user=User(id=1087968824, is_bot=False, first_name="Anon")),
+        ]
+        mock_notify = AsyncMock()
+
+        with (
+            patch(
+                "src.app.handlers.status_handlers.update_group_admins",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers.set_no_rights_detected_at",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers._notify_admins_about_rights",
+                mock_notify,
+            ),
+        ):
+            from src.app.handlers.status_handlers import _handle_bot_added
+
+            await _handle_bot_added(
+                _real_event(old_status="left", new_status="member"),
+                DISCUSSION_ID,
+                HUMAN_ID,
+                "Discussion",
+                "member",
+            )
+
+        assert mock_notify.await_args.args[3] == [HUMAN_ID]
+
+    @pytest.mark.asyncio
+    async def test_roster_read_failure_still_notifies_the_adder(self, roster_read):
+        """A failed roster read falls back to the adder — never to nobody."""
+        roster_read.side_effect = RuntimeError("telegram said no")
+        mock_notify = AsyncMock()
+
+        with (
+            patch(
+                "src.app.handlers.status_handlers.update_group_admins",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers.set_no_rights_detected_at",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers._notify_admins_about_rights",
+                mock_notify,
+            ),
+        ):
+            from src.app.handlers.status_handlers import _handle_bot_added
+
+            await _handle_bot_added(
+                _real_event(old_status="left", new_status="member"),
+                DISCUSSION_ID,
+                HUMAN_ID,
+                "Discussion",
+                "member",
+            )
+
+        mock_notify.assert_awaited_once()
+        assert mock_notify.await_args.args[3] == [HUMAN_ID]
+
+    @pytest.mark.asyncio
+    async def test_both_no_rights_paths_agree_on_the_audience(self, roster_read):
+        """Add path and permission path must notify the SAME population."""
+        roster_read.return_value = self._admins(111, 222)
+        add_notify = AsyncMock()
+        perm_notify = AsyncMock()
+
+        with (
+            patch(
+                "src.app.handlers.status_handlers.update_group_admins",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers.set_no_rights_detected_at",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers._notify_admins_about_rights",
+                add_notify,
+            ),
+        ):
+            from src.app.handlers.status_handlers import _handle_bot_added
+
+            await _handle_bot_added(
+                _real_event(old_status="left", new_status="member"),
+                DISCUSSION_ID,
+                HUMAN_ID,
+                "Discussion",
+                "member",
+            )
+
+        with (
+            patch(
+                "src.app.handlers.status_handlers._get_bot_id",
+                AsyncMock(return_value=BOT_ID),
+            ),
+            patch(
+                "src.app.handlers.status_handlers.set_no_rights_detected_at",
+                AsyncMock(),
+            ),
+            patch(
+                "src.app.handlers.status_handlers._notify_admins_about_rights",
+                perm_notify,
+            ),
+        ):
+            from src.app.handlers.status_handlers import _handle_permission_update
+
+            await _handle_permission_update(
+                _real_event(
+                    old_status="administrator",
+                    new_status="administrator",
+                    old_can_delete=True,
+                    old_can_restrict=True,
+                    can_delete=False,
+                    can_restrict=False,
+                ),
+                DISCUSSION_ID,
+                HUMAN_ID,
+                "Discussion",
+            )
+
+        assert add_notify.await_args.args[3] == perm_notify.await_args.args[3] == [
+            111,
+            222,
+        ]
 
 
 class TestHandleAutoAddedDiscussion:

@@ -103,6 +103,24 @@ async def _get_bot_id() -> int:
     return me.id
 
 
+async def _fetch_human_admin_ids(chat_id: int) -> list[int]:
+    """Human admin seats of a chat — bots and the anonymous-admin id excluded.
+
+    Shared by the no-rights DM paths (#185). They used to disagree: the
+    permission path fetched this roster, while the add path passed
+    `[event.from_user.id]` — so when the bot was added without rights only
+    whoever added it was told, and the group's paying admin never learned
+    about the checkbox at all. Measured 2026-12-29 on -1001846673305: 4 seats,
+    one DM, to the adder (163 stars), never to the payer (632 stars).
+    """
+    admins = await bot.get_chat_administrators(chat_id)
+    return [
+        admin.user.id
+        for admin in admins
+        if not admin.user.is_bot and admin.user.id != GROUP_ANONYMOUS_BOT_ID
+    ]
+
+
 async def _is_auto_add_discussion_update(event: types.ChatMemberUpdated) -> bool:
     """True when Telegram auto-adds the bot to a channel's linked discussion group.
 
@@ -281,12 +299,7 @@ async def _handle_permission_update(
         if not has_all_rights:
             await set_no_rights_detected_at(chat_id)
             # Получаем список админов группы
-            admins = await bot.get_chat_administrators(chat_id)
-            admin_ids = [
-                admin.user.id
-                for admin in admins
-                if not admin.user.is_bot and admin.user.id != GROUP_ANONYMOUS_BOT_ID
-            ]
+            admin_ids = await _fetch_human_admin_ids(chat_id)
             await _notify_admins_about_rights(
                 chat_id,
                 chat_title,
@@ -400,11 +413,27 @@ async def _handle_bot_added(
 
     if not has_admin_rights:
         await set_no_rights_detected_at(chat_id)
+        # #185: tell the WHOLE roster, not only whoever added the bot. The
+        # paying admin need not be the adder, and they own the grace clock
+        # (#184) — a one-seat DM leaves them to discover it as the leave
+        # notice, after the group's rows are already gone. Keep the adder as
+        # the fallback so a roster read failure never notifies nobody.
+        try:
+            notify_ids = await _fetch_human_admin_ids(chat_id)
+        except Exception:
+            logger.warning(
+                f"Could not read the admin roster for chat {chat_id} "
+                f"('{chat_title}') — falling back to the admin who added the bot",
+                exc_info=True,
+            )
+            notify_ids = []
+        if not notify_ids:
+            notify_ids = [admin_id]
         await _notify_admins_about_rights(
             chat_id,
             chat_title,
             event.chat.username,
-            [admin_id],
+            notify_ids,
             assume_human_admins=True,
             is_already_admin=(new_status == "administrator"),
         )
@@ -783,13 +812,7 @@ async def handle_member_service_message(message: types.Message) -> str:
                 await set_no_rights_detected_at(chat_id)
                 # Notify admins about missing permission - if this fails, cleanup will happen
                 try:
-                    admins = await bot.get_chat_administrators(chat_id)
-                    admin_ids = [
-                        admin.user.id
-                        for admin in admins
-                        if not admin.user.is_bot
-                        and admin.user.id != GROUP_ANONYMOUS_BOT_ID
-                    ]
+                    admin_ids = await _fetch_human_admin_ids(chat_id)
                     lang = await _resolve_lang(admin_ids)
                     group_title = message.chat.title or ""
                     group_username = getattr(message.chat, "username", None)
