@@ -18,10 +18,36 @@ register round-trip, the page build and the notify path -- after any change to i
 that breaks a verb leaves this gate red; without it, the break ships silently. The mutation
 control recorded with its registration restores the #183 refusal and watches this gate fail.
 
-WHERE THE TOOL LIVES. This gate runs in two layouts: a FACTORY, where the kit delivers the
-instrument to `tools/questions`, and THIS REPO, where it lives at `TEMPLATE/tools/questions`
-until delivered. Both are tried, and a tree carrying NEITHER takes the STATED SKIP below --
-an absent tool is a stated skip, never a silent pass.
+WHERE THE TOOL LIVES (board #187). The register has ONE home: the meta-factory, at
+`/root/agent-factories/TEMPLATE/tools/questions`. THIS TREE CARRIES NO COPY -- the three
+files it used to carry (`tools/questions` and its two closure siblings) are gone, because a
+second copy of a shared-surface instrument is the drift the #183 -> #188 gap already
+measured. The instrument is therefore RESOLVED, never assumed, from this candidate list in
+order: the meta path; then this repo's own `tools/questions` (a tree still carrying the
+pre-#187 copy); then `TEMPLATE/tools/questions` (the template's own tree, where the
+instrument was authored). `OC_QUESTIONS_TOOL` overrides the list and is AUTHORITATIVE, so a
+fixture can point the gate at ONE instrument without the meta tree leaking in.
+
+ON A BOX WITH NO META-FACTORY CHECKOUT THIS GATE SKIPS, AND THAT IS A LOSS OF COVERAGE, NOT
+A PASS: the selftest is then not run, and nothing else in the suite invokes the instrument.
+The skip is STATED -- `main()` names every path it looked in -- because a silent one would
+hide a missing instrument box-wide while the trees sit mid-migration.
+
+WHOLE CLOSURE FROM ONE ROOT (the settled resolution law, #187). Once the root is chosen, the
+instrument AND its two closure siblings (`questions-render.mjs`,
+`questions-render.package.json`) all resolve from THAT root -- `closure_paths` raises the root
+to a single variable and derives all three from it. MIXED ROOTS ARE A FAILURE, NOT A FALLBACK:
+a hash over a meta instrument beside a repo renderer would record a pass against a build that
+does not exist, so a partial closure prints `FAIL` and exits 1. The split is DECLARED, not
+accidental: those three files are ROOT-RESOLVED, while `registry/fleet.json` and this gate are
+REPO-RELATIVE. The instrument resolves a fleet manifest by walking UP from its own directory,
+so at the meta path it would land on the fleet repo's manifest while this gate hashes THIS
+repo's (measured: they differ, md5 4cdb9772 vs d4e58091) -- one layer of the same mixed-root
+pattern. The gate therefore PINS `OC_FLEET_MANIFEST` to this repo's copy, in one place that
+both the hash and the selftest invocation read (`selftest_env`), so the hashed file IS the
+read file. `main()` PRINTS the resolved root and its source (`meta`/`repo`/`repo-template`/
+`override`) so a mixed or unexpected root is visible in CI rather than inferred from a
+passing line.
 
 ## The content-hash cache (#165)
 
@@ -43,10 +69,21 @@ node_modules) or an exact enumeration with a drift probe (env vars) -- never a g
 
 * Every input file is hashed BY CONTENT. The set was not guessed -- it was READ off
   `strace -f -e trace=openat,execve` of a real selftest run (287,640 trace lines), and the
-  complete repo-resident read set was: `tools/questions`, `tools/questions-render.mjs`,
-  `tools/questions-render.package.json`, and `registry/fleet.json` (read by the instrument's
-  own `_declared_slug()`, which is easy to miss from the call graph alone). The test file
-  itself is hashed too, because it decides how the selftest is invoked.
+  complete read set was: the instrument, `questions-render.mjs` and
+  `questions-render.package.json` -- the THREE beside the instrument itself -- and
+  `registry/fleet.json` (read by the instrument's own `_declared_slug()`, which is easy to
+  miss from the call graph alone), pinned with `OC_FLEET_MANIFEST` so the instrument reads
+  the same file this gate hashes rather than the fleet repo's via walk-up (#187). The test
+  file itself is hashed too, because it decides
+  how the selftest is invoked.
+
+* **THE ROOT EACH INPUT RESOLVES FROM IS PART OF THE HASH (#187).** The instrument lives
+  OUT of this tree now, so the three tool-root files are resolved against the RESOLVED
+  instrument's own directory while `registry/fleet.json` and this gate stay repo-relative.
+  The tool root's resolved path is hashed too, because the instrument derives its own slug
+  from `__file__`. A hash assembled from a MIXED root -- a local renderer beside a meta
+  instrument -- would describe a tree that never exists, which is the one way this cache
+  could serve a stale pass.
 * The Node dependency tree the renderer resolves its bare imports against is hashed whole
   (952 files, 15.2 MB). It is NOT vendored in this repo -- it lives under the profile home --
   so it would otherwise be an invisible input that could change under a matching hash.
@@ -82,8 +119,9 @@ atomically after a PASSING run only. A failed run never writes a receipt, so a r
 never be cached as green.
 
 Run:  python3 tests/test_questions.py
-Exit: 0 the selftest passed, or a cached pass was honoured; 1 it did not; 0 with a stated
-      skip when no tool is present.
+Exit: 0 the selftest passed, or a cached pass was honoured; 1 it did not, or the instrument's
+      closure does not resolve whole from its own root; 0 with a stated skip when no
+      instrument resolves at any candidate path (see WHERE THE TOOL LIVES).
 """
 
 from __future__ import annotations
@@ -100,11 +138,35 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# A factory layout first, then this repo's own. Both are named so a tree carrying neither
-# can say WHICH two paths it looked in rather than reporting a bare absence.
+# THE INSTRUMENT'S ONE HOME (board #187). The register is a shared-surface instrument and a
+# second copy in a factory tree is the drift the #183 -> #188 gap already measured, so this
+# tree carries NONE of it: `tools/questions` and its two closure siblings were deleted here.
+# The meta-factory is therefore the DEFAULT candidate, in first position.
+META_INSTRUMENT = Path("/root/agent-factories/TEMPLATE/tools/questions")
+
+# An ENV override, AUTHORITATIVE rather than merely first: pointing it at one instrument must
+# be able to stop the meta copy leaking in, or a fixture could not test a single tree. Same
+# shape as `OC_FLEET_MANIFEST` in the instrument itself.
+QUESTIONS_TOOL_ENV = "OC_QUESTIONS_TOOL"
+
+# Every path this gate will look in, in order. ALL are named so a tree carrying none of them
+# can say WHICH paths it looked in rather than reporting a bare absence.
+#
+# THE SETTLED RESOLUTION LAW (ops lane, reconciled against miidas#174), identical everywhere:
+#   OC_QUESTIONS_TOOL -> the meta home -> the caller's own tree -> a STATED skip.
+# The env override is AUTHORITATIVE, so a fixture can point the gate at ONE instrument without
+# the meta tree leaking in.
 CANDIDATES = (
+    META_INSTRUMENT,
     REPO / "tools" / "questions",
     REPO / "TEMPLATE" / "tools" / "questions",
+)
+# The label printed beside the resolved root, so a mixed or unexpected root is VISIBLE in CI
+# rather than inferred from a passing line.
+CANDIDATE_SOURCES = (
+    "meta",
+    "repo",
+    "repo-template",
 )
 
 # The cap is a DECLARED MULTIPLE of a MEASURED runtime, never a round number (#94, ruling
@@ -154,16 +216,47 @@ CACHE_SCHEMA = 1
 # the instrument's own source, the renderer it shells out to, that renderer's dependency
 # manifest, this gate (it decides how the selftest is invoked), and the fleet manifest the
 # instrument's `_declared_slug()` reads at import time.
-INPUT_FILES = (
-    "tools/questions",
-    "tools/questions-render.mjs",
-    "tools/questions-render.package.json",
+#
+# TWO ROOTS, and which root an input resolves from is part of the input (#187). The three
+# INSTRUMENT files sit BESIDE the binary -- the instrument resolves its renderer as a sibling
+# by absolute path, and derives its own factory key from `__file__` -- so they resolve against
+# the tool root the instrument was RESOLVED from, never against this repo. The fleet manifest
+# and this gate stay repo-relative. A hash assembled from a mixed root would describe a tree
+# that never exists, which is the one way this cache could serve a stale pass.
+TOOL_ROOT_FILES = (
+    "questions",
+    "questions-render.mjs",
+    "questions-render.package.json",
+)
+REPO_FILES = (
     "registry/fleet.json",
     "tests/test_questions.py",
 )
 
+# THE FLEET MANIFEST IS PINNED TO THIS REPO'S COPY (#187). The instrument resolves its fleet
+# manifest by WALKING UP FROM ITS OWN DIRECTORY (`_fleet_manifest_candidates`), so once it
+# resolves at the meta path it lands on the fleet repo's manifest -- while `REPO_FILES` above
+# hashes THIS repo's. Two files, and they DIFFER (measured md5 4cdb9772 vs d4e58091), so the
+# hash would cover a file the run never reads and miss the one it does: the mixed-root pattern
+# one layer up. The instrument documents `OC_FLEET_MANIFEST` as AUTHORITATIVE for exactly this
+# ("a fixture must be able to say 'the fleet is exactly this' without the live tree leaking
+# in"), so the pin is passed to the selftest AND hashed, and the two agree by construction.
+FLEET_ENV = "OC_FLEET_MANIFEST"
+FLEET_MANIFEST = REPO / "registry" / "fleet.json"
+
+def selftest_env() -> dict:
+    """The environment the selftest is RUN with -- the ambient one plus the fleet pin.
+
+    ONE place, used by the hash AND by the `subprocess.run` below, so what is hashed is what
+    is passed: a pinned run hashed as unpinned would be a cache that describes a different
+    run than the one it cached (#187).
+    """
+    env = dict(os.environ)
+    env[FLEET_ENV] = str(FLEET_MANIFEST)
+    return env
+
 # The environment variables the instrument ACTUALLY READS, enumerated from its own source
-# (`grep -oE '\b(OC|OPENCRABS)_[A-Z0-9_]+' tools/questions`) rather than matched by prefix.
+# (`grep -oE '\b(OC|OPENCRABS)_[A-Z0-9_]+' <instrument>`) rather than matched by prefix.
 #
 # WHY NOT THE PREFIX FAMILY, which is what this gate did first and had to be fixed for. A
 # `^(OC_|OPENCRABS_)` match looks like the safe superset, and it is the OPPOSITE: this box sets
@@ -177,7 +270,7 @@ INPUT_FILES = (
 # `OPENCRABS_SESSION_ID` is deliberately EXCLUDED: the instrument reads it only as the
 # `actor` field of its own JSONL telemetry and as `ask`'s return address, neither of which
 # reaches the synthetic selftest's verdict -- the selftest sets its own fixture session
-# (tools/questions:3930). Hashing it would tie a passing gate to the identity of whichever
+# (`questions:3930`). Hashing it would tie a passing gate to the identity of whichever
 # lane ran it, so the same tree would MISS from a different session. It is named here so the
 # exclusion is a DECISION on the record, not an oversight.
 ENV_INPUTS = (
@@ -204,6 +297,15 @@ class CacheMiss(Exception):
     A miss carries its REASON so the caller prints why the gate is running rather than
     reporting a bare "no cache" -- an unreadable input must be visible, never a silent
     fall-through to a hit.
+    """
+
+class ClosureBroken(Exception):
+    """The instrument resolved, but its CLOSURE does not resolve under the SAME root.
+
+    MIXED ROOTS ARE A FAILURE, NOT A FALLBACK (#187, resolution law). A cache gate that hashes
+    the instrument from the meta tree and the renderer from this repo records a pass against a
+    build that does not exist -- so a partial closure is `main()`'s FAIL, never a cache miss
+    that quietly runs the selftest against the wrong sibling.
     """
 
 def _profile_home() -> str:
@@ -278,18 +380,125 @@ def _node_version() -> str:
         raise CacheMiss(f"node --version exited {proc.returncode}")
     return (proc.stdout or "").strip()
 
-def compute_input_hash() -> tuple[str, dict]:
+def resolve_instrument() -> tuple[Path, str] | None:
+    """`(instrument, source)` this run judges, or None when no candidate resolves.
+
+    THE SETTLED RESOLUTION LAW (ops lane, reconciled against miidas#174): the env override
+    `OC_QUESTIONS_TOOL` is AUTHORITATIVE and short-circuits the candidate list, so a fixture
+    naming one instrument cannot have the meta copy leak in; otherwise the candidates are tried
+    in order -- meta first, because that is the instrument's ONE HOME (#187).
+
+    `source` is returned so the caller can PRINT the resolved root. A resolution nobody can see
+    is one a mixed or stale root can hide behind.
+
+    Returns None rather than raising: an absent instrument is a STATED SKIP in `main()`, never
+    a crash and never a silent pass.
+    """
+    override = os.environ.get(QUESTIONS_TOOL_ENV)
+    if override:
+        candidate = Path(override).expanduser()
+        return (candidate, "override") if candidate.is_file() else None
+    for candidate, source in zip(CANDIDATES, CANDIDATE_SOURCES):
+        if candidate.is_file():
+            return candidate, source
+    return None
+
+
+def resolve_tool() -> Path | None:
+    """The instrument this run judges, or None. `resolve_instrument`'s path half."""
+    resolved = resolve_instrument()
+    return resolved[0] if resolved else None
+
+
+def closure_paths(tool: Path) -> tuple[tuple[str, Path], ...]:
+    """The THREE instrument files, EVERY one derived from the SAME root as `tool`.
+
+    WHOLE CLOSURE FROM ONE ROOT (#187, resolution law): the root is raised to a single variable
+    and all three paths are derived from it, so the closure can never be assembled across two
+    trees. This function does not look for a sibling anywhere else -- if a member is absent it
+    is absent, and `assert_closure` says so.
+    """
+    root = tool.parent
+    return tuple((name, root / name) for name in TOOL_ROOT_FILES)
+
+
+def assert_closure(tool: Path) -> None:
+    """Raise `ClosureBroken` unless EVERY closure member resolves under `tool`'s own root.
+
+    MIXED ROOTS ARE A FAILURE, NOT A FALLBACK. Hashing the instrument from the meta tree and
+    the renderer from this repo would record a pass against a build that does not exist, so a
+    partial closure must reach the reader as a FAIL naming the missing member(s) -- never as a
+    cache miss that quietly runs the selftest against a sibling from another root.
+    """
+    missing = [name for name, path in closure_paths(tool) if not path.is_file()]
+    if missing:
+        raise ClosureBroken(
+            "the instrument resolved at %s (%s) but its closure does not resolve under that "
+            "SAME root: %s absent. A closure assembled across two roots describes a build "
+            "that does not exist, so this is a FAIL and not a fallback (#187)."
+            % (_shown(tool), tool.parent, ", ".join(missing))
+        )
+
+
+def tool_input_files(tool: Path) -> tuple[tuple[str, Path], ...]:
+    """The hashed input set as `(label, path)` pairs for the instrument resolved at `tool`.
+
+    TWO ROOTS, AND THE SPLIT IS DECLARED RATHER THAN ACCIDENTAL (#187): the three INSTRUMENT
+    files (the binary, the renderer, the renderer's dependency manifest) all resolve from the
+    ONE root the instrument itself resolved from -- `closure_paths`, whole closure, never
+    mixed. `registry/fleet.json` and this gate are REPO-RELATIVE, and that is not a
+    mixed-root violation: the manifest is this repo's own registry DATA, not a member of the
+    render BUILD closure. (The instrument WOULD find the fleet repo's manifest by walking up
+    from its own directory, which is why `selftest_env` pins `OC_FLEET_MANIFEST` to this
+    repo's copy: the file hashed here is then the file read.)
+
+    THE LABELS ARE STABLE AND PATH-FREE, so a receipt's `input_files` names the same five
+    inputs wherever the instrument resolves from, while the resolved tool ROOT is hashed into
+    the digest itself by `compute_input_hash`. That split is deliberate: the label is what a
+    reader audits, and the tool root's resolved path is what the hash covers.
+    """
+    pairs = list(closure_paths(tool))
+    pairs.extend((rel, REPO / rel) for rel in REPO_FILES)
+    return tuple(pairs)
+
+def compute_input_hash(tool: Path | None = None) -> tuple[str, dict]:
     """(sha256 hex, facts) over EVERY input that determines the selftest's behaviour.
 
     Raises `CacheMiss` with a human reason when any input cannot be read. `facts` is returned
     alongside so the receipt can state what the hash covers -- a hash with no stated coverage
     is a number nobody can audit.
+
+    `tool` is the RESOLVED instrument; `None` re-resolves it, and a tree where no instrument
+    resolves is a `CacheMiss` -- never a hash over a partial set (which would be a hit on
+    nothing, the one failure this design refuses). A resolved instrument whose CLOSURE does not
+    resolve under the SAME root raises `ClosureBroken`, which is a FAIL rather than a miss.
     """
+    if tool is None:
+        tool = resolve_tool()
+    if tool is None:
+        raise CacheMiss(
+            "no questions instrument resolves at any candidate path -- looked in %s"
+            % ", ".join(str(p) for p in CANDIDATES)
+        )
+    # WHOLE CLOSURE FROM ONE ROOT (#187): refuse a partial closure HERE, so no hash is ever
+    # assembled across two roots.
+    assert_closure(tool)
+
     h = hashlib.sha256()
     h.update(f"schema:{CACHE_SCHEMA}\0".encode("utf-8"))
 
-    for rel in INPUT_FILES:
-        _hash_file_into(h, rel, REPO / rel)
+    # THE TOOL ROOT IS PART OF THE INPUT (#187). The instrument lives out of this tree, so the
+    # three files beside it resolve from ITS directory, and that directory's resolved path is
+    # hashed: the instrument derives its own factory key from `__file__`, so the same bytes at
+    # a different path are a different input for a resolver.
+    tool_root = tool.parent.resolve()
+    h.update(b"tool_root\0")
+    h.update(str(tool_root).encode("utf-8"))
+    h.update(b"\0")
+
+    pairs = tool_input_files(tool)
+    for label, path in pairs:
+        _hash_file_into(h, label, path)
 
     files = _hash_tree_into(h, "node_modules", _node_modules_dir())
 
@@ -303,14 +512,17 @@ def compute_input_hash() -> tuple[str, dict]:
     h.update(b"node\0")
     h.update(node.encode("utf-8"))
 
-    # The environment variables the instrument reads, by NAME, sorted for determinism.
-    env_items = sorted((k, os.environ.get(k, "")) for k in ENV_INPUTS)
+    # The environment variables the instrument reads, by NAME, sorted for determinism. The
+    # EFFECTIVE env (the one the selftest is handed), so the fleet pin is inside the hash.
+    effective_env = selftest_env()
+    env_items = sorted((k, effective_env.get(k, "")) for k in ENV_INPUTS)
     h.update(b"\0env\0")
     for key, value in env_items:
         h.update(f"{key}={value}\0".encode("utf-8"))
 
     facts = {
-        "input_files": list(INPUT_FILES),
+        "input_files": [label for label, _ in pairs],
+        "tool_root": str(tool_root),
         "node_modules_files": files,
         "interpreter": os.path.realpath(sys.executable),
         "python_version": sys.version.split()[0],
@@ -393,17 +605,40 @@ def _shown(path: Path) -> str:
 
 
 def main() -> int:
-    tool = next((p for p in CANDIDATES if p.is_file()), None)
-    if tool is None:
-        print("SKIP: no questions instrument in this tree -- looked for %s and %s"
-              % (CANDIDATES[0].relative_to(REPO), CANDIDATES[1].relative_to(REPO)))
+    resolved = resolve_instrument()
+    if resolved is None:
+        # A STATED SKIP naming EVERY path looked in. It is a loss of COVERAGE, not a pass: the
+        # selftest is not run and nothing else invokes the instrument (#187).
+        print("SKIP: no questions instrument resolved -- looked for %s"
+              % ", ".join("<%s>" % p if p == META_INSTRUMENT else _shown(p)
+                          for p in CANDIDATES))
+        if os.environ.get(QUESTIONS_TOOL_ENV):
+            print("  (%s=%s is set, so the candidate list was not used)"
+                  % (QUESTIONS_TOOL_ENV, os.environ[QUESTIONS_TOOL_ENV]))
+        print("  the selftest is NOT run: a skip is a loss of coverage, not a pass")
         return 0
+    tool, source = resolved
+
+    # THE RESOLVED ROOT IS PRINTED, always (#187, resolution law): a mixed or unexpected root
+    # must be VISIBLE in CI rather than inferred from a passing line.
+    print("questions instrument: %s (source: %s)" % (tool.parent, source))
+
+    # WHOLE CLOSURE FROM ONE ROOT. A partial closure is a FAIL, and it is checked BEFORE the
+    # cache lookup so it cannot be skipped over as a miss -- 1, not 0 and not a silent re-run.
+    try:
+        assert_closure(tool)
+    except ClosureBroken as exc:
+        print("FAIL: %s" % exc)
+        return 1
 
     # ---- cache lookup ---------------------------------------------------------
     # The hash is computed BEFORE the selftest is spawned, so a hit costs the hashing pass
     # (~0.15 s warm for the Node tree) and nothing else.
     try:
-        input_hash, facts = compute_input_hash()
+        input_hash, facts = compute_input_hash(tool)
+    except ClosureBroken as exc:
+        print("FAIL: %s" % exc)
+        return 1
     except CacheMiss as exc:
         input_hash = ""
         facts = {}
@@ -422,7 +657,7 @@ def main() -> int:
             # HIT. Report PASS with the hash, the cached instant and its check count. The
             # gate is STILL a pass -- never silently absent, never a skip the audit cannot
             # distinguish from a missing gate.
-            print("gate: %s selftest" % tool.relative_to(REPO))
+            print("gate: %s selftest" % _shown(tool))
             print("cache: HIT -- inputs unchanged since the cached pass at %s "
                   "(hash %s, %d check(s)); the selftest is not re-run"
                   % (receipt.get("recorded_at", "?"), input_hash[:16],
@@ -432,11 +667,12 @@ def main() -> int:
             return 0
 
     # ---- run it ---------------------------------------------------------------
-    print("gate: %s selftest" % tool.relative_to(REPO))
+    print("gate: %s selftest" % _shown(tool))
     try:
         proc = subprocess.run(
             [sys.executable, str(tool), "selftest"],
             capture_output=True, text=True, timeout=SELFTEST_TIMEOUT_SEC,
+            env=selftest_env(),
         )
     except subprocess.TimeoutExpired:
         print("FAIL: the selftest exceeded %d s -- a timeout is UNKNOWN, never a pass"
@@ -485,8 +721,26 @@ def main() -> int:
 # `probe_self_check()` which the audit's gate ALSO runs (see `main`'s tail).
 # ---------------------------------------------------------------------------
 
+class ProbeSkip(Exception):
+    """Raised by a source-reading probe when no instrument resolves (#187).
+
+    A probe that cannot read its subject is a STATED SKIP, never a crash and never a pass:
+    the gate's own coverage question (does the instrument still run?) is answered by
+    `main()`, which skips in the same case and says so.
+    """
+
+def _tool_source() -> str:
+    """The resolved instrument's source, or `ProbeSkip` naming why there is none."""
+    tool = resolve_tool()
+    if tool is None:
+        raise ProbeSkip(
+            "no questions instrument resolves -- looked in %s"
+            % ", ".join(str(p) for p in CANDIDATES)
+        )
+    return tool.read_text(encoding="utf-8")
+
 def probe_the_profile_home_mirror_matches_the_instrument() -> None:
-    """`_profile_home` must agree with `tools/questions`' own `profile_home()`.
+    """`_profile_home` must agree with the instrument's own `profile_home()`.
 
     The mirror is a deliberate duplication (importing the instrument would pay its cost), so
     it needs a guard: if the instrument changes how it resolves the profile, the mirror
@@ -494,11 +748,11 @@ def probe_the_profile_home_mirror_matches_the_instrument() -> None:
     hit, but a permanent cost regression nobody would notice. Reads the source rather than
     importing it, and asserts the three env names and the default are the same.
     """
-    src = (REPO / "tools" / "questions").read_text(encoding="utf-8")
+    src = _tool_source()
     m = re.search(
         r"def profile_home\(\):(?:\n(?:[ \t].*)?)*?\n\s*return\s+(.+)", src
     )
-    assert m, "tools/questions has no `profile_home()` -- the mirror has nothing to match"
+    assert m, "the instrument has no `profile_home()` -- the mirror has nothing to match"
     body = m.group(1)
     for token in ("OC_PROFILE", "OPENCRABS_PROFILE", "profiles", "questions"):
         assert token in body or token in src[: src.find(body) + 400], (
@@ -517,18 +771,18 @@ def probe_the_env_set_covers_every_variable_the_instrument_reads() -> None:
     `ENV_INPUTS | ENV_EXCLUDED`. A new read therefore REDS this gate rather than rotting the
     cache, and the remedy is stated: add the name to one list or the other, with a reason.
     """
-    src = (REPO / "tools" / "questions").read_text(encoding="utf-8")
+    src = _tool_source()
     found = set(re.findall(r"\b(?:OC|OPENCRABS)_[A-Z0-9_]+", src))
     known = set(ENV_INPUTS) | set(ENV_EXCLUDED)
     missing = sorted(found - known)
     assert not missing, (
-        f"tools/questions reads env var(s) {missing} that this gate does not hash -- either "
+        f"the instrument reads env var(s) {missing} that this gate does not hash -- either "
         f"add them to ENV_INPUTS or, if they cannot affect the synthetic selftest, to "
         f"ENV_EXCLUDED with a reason (#165)"
     )
     stale = sorted(known - found)
     assert not stale, (
-        f"this gate hashes env var(s) {stale} that tools/questions no longer reads -- the "
+        f"this gate hashes env var(s) {stale} that the instrument no longer reads -- the "
         f"list is stale and would MISS on a value nothing consumes (#165)"
     )
 
@@ -536,27 +790,41 @@ def probe_the_env_set_covers_every_variable_the_instrument_reads() -> None:
 def probe_a_changed_input_file_changes_the_hash() -> None:
     """Mutating any hashed input must change the hash -- the cache's whole premise.
 
-    Driven on a COPY of the tree's inputs, never the live ones: this probe rewrites a file
-    in a temp dir and re-hashes, so it cannot touch the real instrument. A hash that survived
-    an input change would be a stale hit, the one failure this design refuses.
+    Driven on a COPY of the inputs, never the live ones: this probe rewrites a file in a temp
+    dir and re-hashes, so it cannot touch the real instrument. A hash that survived an input
+    change would be a stale hit, the one failure this design refuses.
+
+    THE COPY MIRRORS THE TWO-ROOT LAYOUT (#187): the instrument files land under `tool/` and
+    the repo files under `repo/`, because that is the root each one resolves from in the real
+    hash. It therefore cannot run without a resolved instrument -- that is a STATED SKIP.
     """
+    tool = resolve_tool()
+    if tool is None:
+        raise ProbeSkip(
+            "no questions instrument resolves -- looked in %s"
+            % ", ".join(str(p) for p in CANDIDATES)
+        )
+    pairs = tool_input_files(tool)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for rel in INPUT_FILES:
-            src = REPO / rel
+        laid: list[tuple[str, Path]] = []
+        for label, live in pairs:
+            # The instrument's three files sit beside the binary; the rest are repo-relative.
+            rel = Path("tool") / label if label in TOOL_ROOT_FILES else Path("repo") / label
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src.read_bytes())
-        # Re-implement the file half of the hash over `root` so the probe is hermetic.
+            dst.write_bytes(live.read_bytes())
+            laid.append((label, dst))
+        # Re-implement the file half of the hash over the copy so the probe is hermetic.
         def file_hash() -> str:
             h = hashlib.sha256()
-            for rel in INPUT_FILES:
-                h.update(rel.encode("utf-8"))
+            for label, path in laid:
+                h.update(label.encode("utf-8"))
                 h.update(b"\0")
-                h.update(hashlib.sha256((root / rel).read_bytes()).digest())
+                h.update(hashlib.sha256(path.read_bytes()).digest())
             return h.hexdigest()
         before = file_hash()
-        target = root / INPUT_FILES[0]
+        target = laid[0][1]
         target.write_bytes(target.read_bytes() + b"\n# probe mutation\n")
         after = file_hash()
         assert before != after, (
@@ -564,21 +832,84 @@ def probe_a_changed_input_file_changes_the_hash() -> None:
             "hit over changed code (#165)"
         )
 
+def probe_a_mixed_root_closure_is_a_failure() -> None:
+    """The closure must resolve WHOLE from the instrument's own root, never across two.
+
+    MIXED ROOTS ARE A FAILURE, NOT A FALLBACK (#187, resolution law). Two legs, both cheap and
+    both structural:
+
+    * `closure_paths` derives all three members from ONE root variable -- asserted on a fake
+      instrument, so a future edit that resolves the renderer against this repo instead of the
+      instrument's own directory reds HERE rather than recording a pass over a build that does
+      not exist.
+    * an instrument present with a sibling ABSENT is `ClosureBroken`, and `assert_closure`
+      raises it instead of letting a partial set be hashed.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "tool"
+        root.mkdir()
+        fake = root / "questions"
+        fake.write_text("# a fake instrument\n", encoding="utf-8")
+        paths = closure_paths(fake)
+        assert len(paths) == len(TOOL_ROOT_FILES), (
+            "the closure does not name every instrument file -- a member dropped from the "
+            "hash is an input the cache never notices changing (#187)"
+        )
+        for name, path in paths:
+            assert path.parent == fake.parent, (
+                f"closure member {name!r} resolved to {path.parent} instead of the "
+                f"instrument's own root {fake.parent} -- a MIXED root closure would hash a "
+                f"build that does not exist (#187)"
+            )
+        # The renderer is absent beside this fake instrument -> a STATED FAILURE, not a miss.
+        try:
+            assert_closure(fake)
+        except ClosureBroken:
+            return
+        raise AssertionError(
+            "an instrument whose renderer sibling is absent did not raise ClosureBroken -- a "
+            "partial closure would be hashed as if it were whole (#187)"
+        )
+
 def probe_an_unreadable_input_is_a_miss() -> None:
-    """An absent input must raise `CacheMiss`, never fall through to a hit."""
+    """An absent input must raise `CacheMiss`, never fall through to a hit.
+
+    A tree where NO instrument resolves is the same rule stated at the resolver: the hash must
+    refuse rather than assemble itself out of whichever inputs happened to be present.
+    """
     real = _node_modules_dir
+    real_resolver = resolve_tool
+    real_tool = real_resolver()
     try:
-        globals()["_node_modules_dir"] = lambda: Path("/nonexistent/for/the/probe")
+        if real_tool is not None:
+            # Leg 1: an unreadable node_modules inside an otherwise-resolvable input set.
+            globals()["_node_modules_dir"] = lambda: Path("/nonexistent/for/the/probe")
+            try:
+                compute_input_hash(real_tool)
+            except CacheMiss:
+                pass
+            else:
+                raise AssertionError(
+                    "an absent node_modules tree did not raise CacheMiss -- an unreadable "
+                    "input became a cache hit (#165)"
+                )
+            finally:
+                globals()["_node_modules_dir"] = real
+        # Leg 2: NO instrument at all. The hash must refuse rather than assemble itself out
+        # of whichever inputs happened to be present -- a hit over an absent instrument is a
+        # cached pass over nothing (#187).
+        globals()["resolve_tool"] = lambda: None
         try:
             compute_input_hash()
         except CacheMiss:
             return
         raise AssertionError(
-            "an absent node_modules tree did not raise CacheMiss -- an unreadable input "
-            "became a cache hit (#165)"
+            "an absent instrument did not raise CacheMiss -- no instrument at all resolved "
+            "to a cache hit (#187)"
         )
     finally:
         globals()["_node_modules_dir"] = real
+        globals()["resolve_tool"] = real_resolver
 
 def probe_a_failed_run_never_writes_a_receipt() -> None:
     """`write_receipt` must not be reachable on a failing path.
@@ -604,6 +935,7 @@ def probe_self_check() -> int:
         probe_the_profile_home_mirror_matches_the_instrument,
         probe_the_env_set_covers_every_variable_the_instrument_reads,
         probe_a_changed_input_file_changes_the_hash,
+        probe_a_mixed_root_closure_is_a_failure,
         probe_an_unreadable_input_is_a_miss,
         probe_a_failed_run_never_writes_a_receipt,
     ]
@@ -612,6 +944,8 @@ def probe_self_check() -> int:
         try:
             probe()
             print("  ok   - %s" % probe.__name__)
+        except ProbeSkip as exc:
+            print("  SKIP - %s: %s" % (probe.__name__, exc))
         except AssertionError as exc:
             print("  FAIL - %s: %s" % (probe.__name__, exc))
             failed += 1

@@ -14,7 +14,7 @@ Frame §1 fixes the declaration form: **an instrument is a DECLARED object**, de
 |---|---|
 | **name** | Open Questions register |
 | **executable(s)** | the CLI; verbs `ask` · `answer` · `amend` · `notify` · `list` · `publish` · `lint` · `gc`. Its path law is §5.1 |
-| **closure** | the render asset that must sit BESIDE the binary, its **dependency manifest** (`tools/questions-render.package.json`, which the tool places in the render directory as `package.json`), and `node` on PATH — declared, never derived (frame §1.1). The packages that manifest pins are installed by a MANUAL `npm install` in the render directory: a network step, so no gate may depend on it (#520). A one-file install is INCOMPLETE, not minimal: it registers happily and publishes nothing (§5.2) |
+| **closure** | the render asset that must sit BESIDE the binary, its **dependency manifest** (`questions-render.package.json`, at the instrument's one home §2, which the tool places in the render directory as `package.json`), and `node` on PATH — declared, never derived (frame §1.1). The packages that manifest pins are installed by a MANUAL `npm install` in the render directory: a network step, so no gate may depend on it (#520). A one-file install is INCOMPLETE, not minimal: it registers happily and publishes nothing (§5.2) |
 | **gate set** | the instrument's own suite, `tests/test_questions.py`; this law pair is gated by `tests/test_docs_sync.py` |
 | **version source** | the kit manifest — DERIVED, never hand-typed (frame §7.1) |
 | **data surfaces** | the register store in the profile home, shared by every install shape, so no member owes a migration; shipped `.example` versus factory-owned is declared at adoption (§5.4) |
@@ -28,16 +28,23 @@ plus the one path it classifies `closure` — a data file with no interface of i
 instrument cannot render without (#520) —
 plus, per frame §1.4, every path the executable reaches **indirectly**, which here is **none**: the CLI
 imports only the standard library and its one repo-relative path constant is the render asset that must
-sit beside it. **Scope:** `registry/kit.json`, whose population is the `TEMPLATE/` half. Both halves are
-listed because the pair is what a member adopts; the manifest hashes the `TEMPLATE/` half.
+sit beside it. **Scope:** `registry/kit.json`, whose population is the `TEMPLATE/` half. Rows 3 and 4 are listed as
+both halves because the pair is what a member adopts; rows 1, 2 and 5 are LIVE ONLY AT THE META
+PATH — the instrument's ONE HOME (board #187), because a second root copy is the drift the
+#183 -> #188 gap already measured — and the manifest hashes the `TEMPLATE/` half.
 
-| # | path (root half ↔ TEMPLATE half) | class | what it is |
+| # | path (the ONE home ↔ shipped half) | class | what it is |
 |---|---|---|---|
-| 1 | `tools/questions` ↔ `TEMPLATE/tools/questions` | `standalone` | **the executable** — every verb: `ask` · `answer` · `amend` · `notify` · `list` · `publish` · `lint` · `gc` · `selftest` |
-| 2 | `tools/questions-render.mjs` ↔ `TEMPLATE/tools/questions-render.mjs` | `standalone` | **the render asset**, resolved beside the binary — a one-file install registers happily and publishes nothing (§5.2) |
+| 1 | `/root/agent-factories/TEMPLATE/tools/questions` ↔ `TEMPLATE/tools/questions` | `standalone` | **the executable** — every verb: `ask` · `answer` · `amend` · `notify` · `list` · `publish` · `lint` · `gc` · `selftest` |
+| 2 | `/root/agent-factories/TEMPLATE/tools/questions-render.mjs` ↔ `TEMPLATE/tools/questions-render.mjs` | `standalone` | **the render asset**, resolved beside the binary — a one-file install registers happily and publishes nothing (§5.2) |
 | 3 | `tests/test_questions.py` ↔ `TEMPLATE/tests/test_questions.py` | `standalone` | **the gate** — invokes the tool's own `selftest` |
 | 4 | `docs/instruments/open-questions.md` ↔ `TEMPLATE/docs/instruments/open-questions.md` | `standalone` | this file |
-| 5 | `tools/questions-render.package.json` ↔ `TEMPLATE/tools/questions-render.package.json` | `closure` | **the dependency manifest** — the five npm packages the renderer imports, pinned. The tool places it in the render directory as `package.json`, so the member's one step is `npm install` THERE (§5.2). `closure` because it has no interface of its own and a port without it renders nothing |
+| 5 | `/root/agent-factories/TEMPLATE/tools/questions-render.package.json` ↔ `TEMPLATE/tools/questions-render.package.json` | `closure` | **the dependency manifest** — the five npm packages the renderer imports, pinned. The tool places it in the render directory as `package.json`, so the member's one step is `npm install` THERE (§5.2). `closure` because it has no interface of its own and a port without it renders nothing |
+
+**The instrument has ONE home (board #187):** the meta-factory's `TEMPLATE/tools/` — the three
+executable-side paths above. This factory carries **no** root copy of them; its
+`tests/test_questions.py` resolves the instrument from that path and states a SKIP, never a pass,
+when no instrument resolves. Rows 3 and 4 are this factory's own halves and stay here.
 
 **A reader holding this file and a tree can answer *"is this instrument complete here?"* without
 enumerating imports**, which is what frame §1 requires of a declaration. The member's reload link
