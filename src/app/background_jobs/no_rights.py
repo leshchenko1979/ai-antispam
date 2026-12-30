@@ -222,6 +222,15 @@ async def notify_no_rights_grace_reminders() -> int:
         title = row.get("title")
         username = row.get("username")
         detected_at = row.get("no_rights_detected_at")
+        # The query filters `no_rights_detected_at IS NOT NULL`, so this guard
+        # never fires in production. It is here because the row is a plain
+        # `dict` and a type checker cannot see the SQL predicate; without it
+        # `_as_utc` would be handed a `None` the signature refuses.
+        if detected_at is None:  # pragma: no cover - excluded by the query
+            continue
+        # Rebind: `detected_at` is used again below to build the deadline string,
+        # so it must be the coerced datetime, not the raw TEXT the test harness
+        # returns.
         detected_at = _as_utc(detected_at)
         days = _days_since(detected_at)
 
