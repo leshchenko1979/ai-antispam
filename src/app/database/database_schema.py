@@ -1,6 +1,49 @@
+import logging
+
 import asyncpg
 
 from .roster_predicates import BILLABLE_SEAT
+
+logger = logging.getLogger(__name__)
+
+# #186: the no-rights grace reminder ladder markers. These are the TWO columns
+# the ladder reads and stamps; `no_rights_detected_at` predates them and is not
+# this helper's business. One ALTER per column: SQLite, and this repo's test
+# adapter's IF-NOT-EXISTS emulation, reject a single ALTER with two ADD COLUMN
+# clauses.
+#
+# The ladder is the reason this exists as a BOOT step and not only a migration:
+# `create_schema()` is called by nobody in the running app and
+# `src/migrations/migrate.py` is manual-invocation only, so a deploy on a DB
+# that predates #186 leaves the columns absent. `get_groups_in_no_rights_grace`
+# then SELECTs two columns that do not exist, the job raises, and the try/except
+# in `run_scheduled_jobs` logs "No-rights grace reminders failed" — the whole
+# feature is silently dead on every run.
+NO_RIGHTS_DAY_1_WARNED_AT_DDL = """
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_1_warned_at TIMESTAMPTZ
+"""
+
+NO_RIGHTS_DAY_6_WARNED_AT_DDL = """
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_6_warned_at TIMESTAMPTZ
+"""
+
+NO_RIGHTS_REMINDER_DDL = (
+    NO_RIGHTS_DAY_1_WARNED_AT_DDL,
+    NO_RIGHTS_DAY_6_WARNED_AT_DDL,
+)
+
+
+async def ensure_no_rights_reminder_columns(conn) -> list[str]:
+    """Add the #186 reminder-ladder columns to `groups` if they are missing.
+
+    Idempotent (ADD COLUMN IF NOT EXISTS), so it is safe on every boot beside
+    the CREATE TABLE DDL — the same shape as `ensure_trust_tables` and
+    `ensure_verdict_table`. Returns the statements it ran, in order, so a
+    caller (and a test) can say what happened without parsing logs.
+    """
+    for statement in NO_RIGHTS_REMINDER_DDL:
+        await conn.execute(statement)
+    return list(NO_RIGHTS_REMINDER_DDL)
 
 
 async def drop_and_create_database(system_conn: asyncpg.Connection, db_name: str):
@@ -292,15 +335,11 @@ async def create_schema(conn: asyncpg.Connection):
         await conn.execute(
             "ALTER TABLE groups ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'"
         )
-        # #186: the no-rights grace reminder ladder markers. One ALTER per
-        # column (SQLite and the test adapter's IF-NOT-EXISTS emulation reject a
-        # single ALTER with two ADD COLUMN clauses).
-        await conn.execute(
-            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_1_warned_at TIMESTAMPTZ"
-        )
-        await conn.execute(
-            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_6_warned_at TIMESTAMPTZ"
-        )
+        # #186: the no-rights grace reminder ladder markers. ONE definition,
+        # shared with the boot hook — the same statements `create_schema` runs,
+        # so a deployed DB that predates #186 is upgraded by the boot path and
+        # the two can never drift apart.
+        await ensure_no_rights_reminder_columns(conn)
         # Pre-existing-member trust (issue #108): the bot add/remove instants on
         # the group row, and trust provenance/expiry on the member row. One
         # definition, shared with the boot hook — a deployed DB that predates
