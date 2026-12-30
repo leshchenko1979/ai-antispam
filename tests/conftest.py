@@ -164,9 +164,15 @@ class SQLiteConnectionAdapter:
             flags=re.IGNORECASE,
         )
         # Handle make_interval(days => $N) for column + interval <= NOW/CURRENT_TIMESTAMP
+        # and, since #186, the in-grace form `column + make_interval(days => $N) > NOW()`
+        # (same rewrite, operator preserved).
         query = re.sub(
-            r"(\w+)\s*\+\s*make_interval\s*\(\s*days\s*=>\s*\$\d+\s*\)\s*<=\s*(?:NOW\s*\(\s*\)|CURRENT_TIMESTAMP)",
-            r"datetime(\1, '+' || ? || ' days') <= CURRENT_TIMESTAMP",
+            r"(\w+)\s*\+\s*make_interval\s*\(\s*days\s*=>\s*\$\d+\s*\)\s*(<=|>)\s*(?:NOW\s*\(\s*\)|CURRENT_TIMESTAMP)",
+            lambda m: (
+                f"datetime({m.group(1)}, '+' || ? || ' days') <= CURRENT_TIMESTAMP"
+                if m.group(2) == "<="
+                else f"datetime({m.group(1)}, '+' || ? || ' days') > CURRENT_TIMESTAMP"
+            ),
             query,
             flags=re.IGNORECASE,
         )
@@ -427,6 +433,8 @@ async def create_sqlite_schema(conn):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             last_active TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             no_rights_detected_at TIMESTAMP,
+            no_rights_day_1_warned_at TIMESTAMP,
+            no_rights_day_6_warned_at TIMESTAMP,
             bot_added_at TIMESTAMP,
             bot_removed_at TIMESTAMP,
             migrated_to_group_id INTEGER

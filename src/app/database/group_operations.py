@@ -803,13 +803,55 @@ async def set_no_rights_detected_at(group_id: int) -> bool:
 
 
 async def clear_no_rights_detected_at(group_id: int) -> None:
-    """Clear no_rights_detected_at when rights are restored."""
+    """Clear no_rights_detected_at when rights are restored.
+
+    #186: the two reminder-ladder markers are cleared WITH the clock. A repair
+    that clears the clock and is later undone by a re-detection must start a
+    fresh ladder — leaving `no_rights_day_1_warned_at` behind would silently
+    suppress the day-1 reminder for the second clock, which is the whole defect
+    the ladder exists to close. Every caller of this function gets that for
+    free.
+    """
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
             """
             UPDATE groups
-            SET no_rights_detected_at = NULL
+            SET no_rights_detected_at = NULL,
+                no_rights_day_1_warned_at = NULL,
+                no_rights_day_6_warned_at = NULL
+            WHERE group_id = $1
+            """,
+            group_id,
+        )
+
+
+async def mark_no_rights_day_1_warned(group_id: int) -> None:
+    """Record that the mid-grace day-1 reminder was delivered (#186).
+
+    Mirrors `mark_depletion_day_1_warned`. Callers set this ONLY when at least
+    one DM actually went out, so a total delivery failure retries next run.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE groups
+            SET no_rights_day_1_warned_at = NOW(), last_active = NOW()
+            WHERE group_id = $1
+            """,
+            group_id,
+        )
+
+
+async def mark_no_rights_day_6_warned(group_id: int) -> None:
+    """Record that the final (deadline-imminent) reminder was delivered (#186)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE groups
+            SET no_rights_day_6_warned_at = NOW(), last_active = NOW()
             WHERE group_id = $1
             """,
             group_id,
@@ -1004,6 +1046,40 @@ async def get_groups_with_no_rights_past_grace(grace_days: int) -> list[int]:
             GroupStatus.ACTIVE.value,
         )
         return [row["group_id"] for row in rows]
+
+
+async def get_groups_in_no_rights_grace(grace_days: int) -> list[dict]:
+    """Return the active groups whose no-rights clock is running but not yet expired.
+
+    #186: the population of the mid-grace reminder ladder — exactly the complement
+    of `get_groups_with_no_rights_past_grace` inside the clocked set. Past-grace
+    rows are the leave job's business and must not be messaged here (the leave
+    notice follows the destructive cleanup, and "I will leave on <date>" on the
+    leave day would be stale).
+
+    The comparator is the strict `>` on purpose: the two queries are disjoint at
+    the boundary, so a row can never be reminded and left in the same run.
+    In-grace is spelled `detected_at + make_interval(days => grace) > NOW()`
+    rather than a `days < grace` comparison in Python so that a row freshly
+    stamped in this same tick cannot be drifted into the wrong population by a
+    clock skew between the DB and the process.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT group_id, title, username, no_rights_detected_at,
+                   no_rights_day_1_warned_at, no_rights_day_6_warned_at
+            FROM groups
+            WHERE no_rights_detected_at IS NOT NULL
+              AND no_rights_detected_at + make_interval(days => $1) > NOW()
+              AND status = $2
+            ORDER BY group_id
+            """,
+            grace_days,
+            GroupStatus.ACTIVE.value,
+        )
+        return [dict(row) for row in rows]
 
 
 async def get_admin_group_ids(admin_id: int) -> list[int]:

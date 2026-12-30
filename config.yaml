@@ -11,8 +11,10 @@ billing:
   low_balance_threshold: 50   # Stars below which "week ahead" warning applies
   depletion_grace_days: 7     # Days from depletion to leaving groups
   no_rights_grace_days: 7     # Days before leaving groups where bot has no required rights
-  warn_day_after: true        # Day 1: "bot leaves groups in 7 days"
-  warn_day_before: true       # Day 6: "bot leaves tomorrow"
+  no_rights_warn_day_after: true   # NO-RIGHTS day-1 reminder (not depletion)
+  no_rights_warn_day_before: true  # NO-RIGHTS final reminder, day before leave (not depletion)
+  warn_day_after: true        # DEPLETION day 1: "bot leaves groups in 7 days"
+  warn_day_before: true       # DEPLETION day 6: "bot leaves tomorrow"
 
 cache:
   message_lookup_ttl_days: 7   # Lookup cache retention (admin forwards)
