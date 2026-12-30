@@ -80,7 +80,9 @@ def _as_utc(value: datetime | str) -> datetime:
     does a UTC subtraction) and the deadline string agree in both worlds.
     """
     if isinstance(value, str):
-        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # fromisoformat accepts a trailing "Z" from Python 3.11 on, so no
+        # manual Z -> +00:00 substitution is needed (ruff FURB162).
+        value = datetime.fromisoformat(value)
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return value
