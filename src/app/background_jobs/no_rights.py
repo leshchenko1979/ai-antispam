@@ -7,6 +7,12 @@ Two jobs, one clock (`groups.no_rights_detected_at`):
   bot is still an ADMINISTRATOR but has a right withheld (#144). Those groups
   never reach the leave branch, so this is the only surface that tells their
   admins anything at all.
+- `notify_no_rights_grace_reminders` is the mid-grace ladder (#186): a day-1 and
+  a final reminder for the leave-bound class, so an admin hears about the
+  deadline BEFORE `perform_complete_group_cleanup` → `cleanup_group_data`
+  hard-deletes `approved_members` and `group_administrators`. Mirrors the
+  depletion ladder in `low_balance.check_depletion_timeline` (one shared
+  `_days_since`, two one-shot markers on the row).
 - `leave_no_rights_groups` runs daily and leaves the groups the bot genuinely
   cannot act in (not an administrator, kicked, or unreadable) after the grace
   period, notifying the admins on the way out.
@@ -32,6 +38,7 @@ whose humans all blocked us, and it keeps the ordinary hold.
 """
 
 import logging
+from datetime import UTC, datetime, timedelta
 
 from aiogram.types import ChatMemberAdministrator
 
@@ -51,14 +58,32 @@ from ..database.group_operations import (
     clear_no_rights_detected_at,
     count_registered_admins,
     get_discussion_group_id,
+    get_groups_in_no_rights_grace,
     get_groups_with_no_rights_past_grace,
     get_protected_channel_ids,
     has_human_admin,
+    mark_no_rights_day_1_warned,
+    mark_no_rights_day_6_warned,
     pause_group_preserving_data,
 )
 from ..i18n import resolve_lang, t
+from .low_balance import _days_since
 
 logger = logging.getLogger(__name__)
+
+
+def _as_utc(value: datetime | str) -> datetime:
+    """Coerce a clock stamp to a UTC-aware datetime.
+
+    asyncpg hands back a `datetime`; the SQLite test harness hands back the raw
+    TEXT it was seeded with. One helper so the ladder's arithmetic (`_days_since`
+    does a UTC subtraction) and the deadline string agree in both worlds.
+    """
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value
 
 
 async def notify_degraded_admin_rights(degraded: list[dict]) -> int:
@@ -136,6 +161,177 @@ async def notify_degraded_admin_rights(degraded: list[dict]) -> int:
             f"No-rights notify: told {len(admin_ids)} admin(s) of "
             f"{format_chat_log(group_id, entry.get('title'))} that the bot is an "
             f"administrator without {entry.get('missing')}"
+        )
+    return sent
+
+
+async def notify_no_rights_grace_reminders() -> int:
+    """Mid-grace reminder ladder for the leave-bound no-rights class (#186).
+
+    Until this existed, the ONLY admin contact for a group the bot cannot
+    moderate was the add-time DM; the next message was the leave notice, which
+    fires AFTER `perform_complete_group_cleanup` → `cleanup_group_data` has
+    hard-deleted `approved_members` and `group_administrators`. The admin heard
+    nothing between detection and the point of no return.
+
+    Mirrors `low_balance.check_depletion_timeline`: two rungs, one shared
+    `_days_since`, one-shot by marker columns on the row. The rungs are
+    AT-LEAST, not windows — a single skipped daily run (a deploy, a restart)
+    must not silently lose a warning, which is the one way the depletion ladder
+    can miss a message.
+
+    Rung order is load-bearing: the FINAL rung is checked first (`elif`), so a
+    group first seen at day grace-1 gets the final message only — not "day 1"
+    followed by "deadline imminent" in the same breath.
+
+    Two populations are deliberately NOT messaged:
+
+    - **orphaned** (#161, HQ ruling "STAY, silent, no retry"): no live human
+      admin, so a DM reaches nobody and the group never leaves anyway.
+    - **degraded administrator** (#144): the bot is still an administrator with
+      a right withheld, and the grace job HOLDS that class forever. "I will
+      leave on <date>" would be false, and the one-shot detection DM already
+      named the missing checkbox.
+
+    Returns the number of DMs actually delivered.
+    """
+    billing = load_config().get("billing", {})
+    grace_days = billing.get("no_rights_grace_days", 7)
+    # These two keys govern NO-RIGHTS; `warn_day_after` / `warn_day_before` are
+    # the DEPLETION ladder's and must never be reused here (#186).
+    warn_day_after = billing.get("no_rights_warn_day_after", True)
+    warn_day_before = billing.get("no_rights_warn_day_before", True)
+
+    if not (warn_day_after or warn_day_before):
+        return 0
+
+    rows = await get_groups_in_no_rights_grace(grace_days)
+    if not rows:
+        return 0
+
+    # One `bot.me()` per run, not per group: the bot id is what #161's
+    # `has_human_admin(exclude_id=...)` needs, and it is a network round trip.
+    bot_info = await bot.me()
+    bot_user_id = bot_info.id
+
+    sent = 0
+    for row in rows:
+        group_id = row["group_id"]
+        title = row.get("title")
+        username = row.get("username")
+        detected_at = row.get("no_rights_detected_at")
+        detected_at = _as_utc(detected_at)
+        days = _days_since(detected_at)
+
+        # FINAL first, deliberately: at-least rungs overlap at day
+        # grace_days - 1, and a group first seen late must get ONE message —
+        # the urgent one. The `final_window` split below is what stops the
+        # pre-empted day-1 rung from firing on the NEXT run: without it, a
+        # group whose final marker is set would fall through to "day 1" the
+        # following morning and get the ladder backwards.
+        if days >= grace_days - 1:
+            if warn_day_before and row.get("no_rights_day_6_warned_at") is None:
+                rung = "grace_final"
+            else:
+                continue
+        elif (
+            warn_day_after
+            and days >= 1
+            and row.get("no_rights_day_1_warned_at") is None
+        ):
+            rung = "grace_reminder"
+        else:
+            continue
+
+        # #161: the ORPHANED class is silent to the customer. No live human
+        # admin means a DM reaches nobody, and the group is a pause-and-stay,
+        # never a leave — so there is no deadline to warn about.
+        if not await has_human_admin(group_id, exclude_id=bot_user_id):
+            logger.info(
+                f"No-rights reminder: {format_chat_log(group_id, title, username)} "
+                "has NO live human admin — orphaned, no DM sent (digest inventory "
+                "only)"
+            )
+            continue
+
+        # #144: a bot that is still an ADMINISTRATOR (even with a right
+        # withheld) is HELD by the grace job, never left — the deadline in this
+        # copy would be false, and that class already got its one-shot
+        # detection DM naming the missing checkbox.
+        try:
+            member = await bot.get_chat_member(group_id, bot_user_id)
+        except Exception as e:  # noqa: BLE001
+            # Unverifiable is not the same as verified-administrator, and the
+            # message asserts a deadline this run cannot substantiate. The
+            # marker stays unset, so the next run retries the rung.
+            logger.warning(
+                f"No-rights reminder: cannot read bot membership in "
+                f"{format_chat_log(group_id, title, username)}: {e} — "
+                "rung deferred to the next run"
+            )
+            continue
+        if isinstance(member, ChatMemberAdministrator):
+            logger.info(
+                f"No-rights reminder: skipping "
+                f"{format_chat_log(group_id, title, username)} — the bot is an "
+                "administrator (degraded class, #144): it is held, not left, so "
+                "the deadline would be false"
+            )
+            continue
+
+        group = await get_group(group_id)
+        admin_ids = list(group.admin_ids) if group and group.admin_ids else []
+        if not admin_ids:
+            logger.warning(
+                f"No-rights reminder: {format_chat_log(group_id, title, username)} "
+                "has no registered admin to tell"
+            )
+            continue
+
+        deadline_dt = detected_at + timedelta(days=grace_days)
+        deadline = deadline_dt.strftime("%d.%m.%Y")
+
+        delivered = 0
+        for admin_id in admin_ids:
+            admin = await get_admin(admin_id)
+            if admin and not admin.is_active:
+                continue
+            lang = resolve_lang(None, admin)
+            display = format_chat_or_channel_display(
+                title or str(group_id), username, t(lang, "common.group")
+            )
+            text = t(
+                lang,
+                f"no_rights.{rung}",
+                group=display,
+                days=int(days),
+                deadline=deadline,
+                add_to_group_url=get_add_to_group_url(),
+            )
+            if await send_admin_dm(admin_id, text, log_context="no-rights reminder"):
+                delivered += 1
+
+        if not delivered:
+            # Nothing reached a human, so the rung is NOT spent: the marker
+            # stays NULL and the next run retries.
+            logger.warning(
+                f"No-rights reminder: {rung} reached NO admin of "
+                f"{format_chat_log(group_id, title, username)} — marker left "
+                "unset, retrying next run"
+            )
+            continue
+
+        if rung == "grace_final":
+            await mark_no_rights_day_6_warned(group_id)
+        else:
+            await mark_no_rights_day_1_warned(group_id)
+        sent += delivered
+        logger.info(
+            f"Sent no-rights {'final' if rung == 'grace_final' else 'day-1'} "
+            f"reminder to {delivered} admins of "
+            f"{format_chat_log(group_id, title, username)} "
+            f"(deadline {deadline}, {deadline_dt.strftime('%a')}, day {int(days)} "
+            f"of {grace_days})"
         )
     return sent
 

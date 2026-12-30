@@ -504,6 +504,9 @@ async def add_no_rights_column_migration(conn: Any) -> list[str]:
     """
     Add no_rights_detected_at to groups. Used for grace period before leaving
     groups where bot has no required rights.
+
+    #186: the two mid-grace reminder markers land in the same helper. One ALTER
+    per column, so each statement is independently idempotent.
     """
     operations = []
     print("Starting no_rights column migration...")
@@ -517,6 +520,24 @@ async def add_no_rights_column_migration(conn: Any) -> list[str]:
         )
         operations.append("Added no_rights_detected_at column")
         print("✓ Added no_rights_detected_at column")
+
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS no_rights_day_1_warned_at TIMESTAMPTZ
+            """
+        )
+        operations.append("Added no_rights_day_1_warned_at column")
+        print("✓ Added no_rights_day_1_warned_at column")
+
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS no_rights_day_6_warned_at TIMESTAMPTZ
+            """
+        )
+        operations.append("Added no_rights_day_6_warned_at column")
+        print("✓ Added no_rights_day_6_warned_at column")
 
     print(
         f"No rights column migration completed successfully. {len(operations)} operations performed."

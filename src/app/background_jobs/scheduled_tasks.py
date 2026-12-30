@@ -38,7 +38,11 @@ from .moderation_monitor import (
     check_moderated_groups_without_bot_rights,
     check_unmoderated_paid_groups,
 )
-from .no_rights import leave_no_rights_groups, notify_degraded_admin_rights
+from .no_rights import (
+    leave_no_rights_groups,
+    notify_degraded_admin_rights,
+    notify_no_rights_grace_reminders,
+)
 
 logger = logging.getLogger(__name__)
 SECONDS_PER_DAY = 86400
@@ -62,6 +66,14 @@ async def run_scheduled_jobs() -> None:
         await run_low_balance_checks()
     except Exception:
         logger.exception("Low balance checks failed")
+
+    # #186: the mid-grace reminder ladder runs BEFORE the leave and in its own
+    # try/except, so a reminder that raises cannot stop the leave — and the
+    # leave is what makes the deadline in the reminder copy true.
+    try:
+        await notify_no_rights_grace_reminders()
+    except Exception:
+        logger.exception("No-rights grace reminders failed")
 
     try:
         await leave_no_rights_groups()

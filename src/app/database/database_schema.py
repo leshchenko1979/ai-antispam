@@ -85,6 +85,11 @@ async def create_schema(conn: asyncpg.Connection):
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 last_active TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 no_rights_detected_at TIMESTAMPTZ,
+                -- #186: mid-grace reminder ladder markers. Cleared alongside
+                -- `no_rights_detected_at` (clear_no_rights_detected_at) so a
+                -- re-detection after a repair starts a FRESH ladder.
+                no_rights_day_1_warned_at TIMESTAMPTZ,
+                no_rights_day_6_warned_at TIMESTAMPTZ,
                 bot_added_at TIMESTAMPTZ,
                 bot_removed_at TIMESTAMPTZ,
                 migrated_to_group_id BIGINT
@@ -286,6 +291,15 @@ async def create_schema(conn: asyncpg.Connection):
         # Lifecycle status (deletion-policy E+C: soft state replaces hard delete)
         await conn.execute(
             "ALTER TABLE groups ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'"
+        )
+        # #186: the no-rights grace reminder ladder markers. One ALTER per
+        # column (SQLite and the test adapter's IF-NOT-EXISTS emulation reject a
+        # single ALTER with two ADD COLUMN clauses).
+        await conn.execute(
+            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_1_warned_at TIMESTAMPTZ"
+        )
+        await conn.execute(
+            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS no_rights_day_6_warned_at TIMESTAMPTZ"
         )
         # Pre-existing-member trust (issue #108): the bot add/remove instants on
         # the group row, and trust provenance/expiry on the member row. One
