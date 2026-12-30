@@ -33,6 +33,7 @@ from .common.telegram_errors import is_webhook_retryable
 from .common.trace_context import set_root_span, set_webhook_deadline
 from .common.utils import get_dotted_path, get_webhook_timeout
 from .database.classification_verdicts import ensure_verdict_table
+from .database.database_schema import ensure_no_rights_reminder_columns
 from .database.postgres_connection import close_pool, get_pool
 from .database.trust_operations import ensure_trust_tables
 
@@ -364,6 +365,29 @@ async def _on_startup_ensure_trust_tables(app: web.Application) -> None:
         return
 
 
+async def _on_startup_ensure_no_rights_reminder_columns(
+    app: web.Application,
+) -> None:
+    """Add the #186 no-rights reminder-ladder columns if the DB predates them.
+
+    Never raises, for the same reason as the verdict and trust stores: a
+    crash-looping container is worse than a degraded feature. Without these two
+    columns `get_groups_in_no_rights_grace` SELECTs columns that do not exist,
+    asyncpg raises UndefinedColumn, and the try/except in `run_scheduled_jobs`
+    turns it into one log line per run — the ladder silently dead forever.
+    """
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            await ensure_no_rights_reminder_columns(conn)
+        logger.info("No-rights reminder columns ready")
+    except Exception:
+        logger.exception(
+            "No-rights reminder column setup failed; grace reminders will error"
+        )
+        return
+
+
 async def _on_startup_setup_bot(app: web.Application) -> None:
     """Register logging loop, bot command menus, and webhook."""
     # Layer-1 transport retry (#167). Must run BEFORE the webhook is set: every
@@ -490,6 +514,7 @@ async def _shutdown(app: web.Application) -> None:
 app.on_startup.append(_on_startup_validate_config)
 app.on_startup.append(_on_startup_ensure_verdict_table)
 app.on_startup.append(_on_startup_ensure_trust_tables)
+app.on_startup.append(_on_startup_ensure_no_rights_reminder_columns)
 app.on_startup.append(_on_startup_setup_bot)
 app.on_startup.append(_on_startup_scheduled_jobs)
 app.on_startup.append(_on_startup_stale_pending_reaper)
