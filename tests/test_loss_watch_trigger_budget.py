@@ -161,3 +161,86 @@ def test_trigger_cmd_carries_no_timeout_echo():
     cmd = row[0] or ""
     assert "echo" not in cmd, f"trigger wrapper still echoes on failure: {cmd}"
     assert "timeout 1800" not in cmd, f"dead-weight timeout under a 30s cap: {cmd}"
+
+
+def test_no_rung_is_allocated_a_sub_floor_budget(lw):
+    """#189: with the shipped constants every rung is usable.
+
+    Measured 2026-12-31 10:15:51Z: backoff (2, 5) made the ladder demand
+    3*6 + 2 + 5 = 25 s against DEADLINE_S=22, so the third rung was allocated
+    22 - 19 = 3.0 s — BELOW ssh's own ConnectTimeout — and could not complete a
+    handshake. It was issued anyway, and the watch reported BLIND on a store
+    holding zero unmoderated rows.
+
+    The arithmetic is replayed here from the constants, so the shipped envelope
+    cannot drift back into a dead last rung.
+    """
+    remaining = lw.DEADLINE_S
+    allocations: list[float] = []
+    for attempt in range(lw.RETRY_ATTEMPTS):
+        budget = min(lw.REMOTE_TIMEOUT_S, remaining)
+        allocations.append(budget)
+        remaining -= budget
+        if attempt + 1 < lw.RETRY_ATTEMPTS:
+            remaining -= lw.RETRY_BACKOFF_S[attempt]
+
+    assert min(allocations) >= lw.SSH_CONNECT_TIMEOUT_S, (
+        f"rung allocations {allocations} include one below ssh's ConnectTimeout "
+        f"({lw.SSH_CONNECT_TIMEOUT_S}s) — that rung is dead on arrival"
+    )
+    assert 3.0 not in allocations, f"the #189 stub rung is back: {allocations}"
+
+
+def test_sub_floor_rung_is_skipped_not_issued(lw, monkeypatch):
+    """A computed budget under the floor must never reach ``sh()``.
+
+    A short remaining deadline is the exact shape the ladder hit in production;
+    the rung is skipped instead of being issued with a stub timeout.
+    """
+    monkeypatch.setattr(lw, "_RUN_DEADLINE", time.monotonic() + 4.0)  # under ConnectTimeout
+    issued: list[int] = []
+
+    def fake_sh(args, timeout=90, stdin=None):
+        issued.append(timeout)
+        return (0, "ok", "")
+
+    monkeypatch.setattr(lw, "sh", fake_sh)
+    rc, _out, _err = lw.remote("true")
+
+    assert issued == [], f"a sub-floor rung was issued: {issued}"
+    assert rc == 124, f"expected the deadline verdict, got rc={rc}"
+
+
+def test_issued_rungs_carry_at_least_the_floor(lw, monkeypatch):
+    """Every rung the ladder actually issues gets >= ssh's ConnectTimeout."""
+    monkeypatch.setattr(lw, "RETRY_BACKOFF_S", tuple(0 for _ in lw.RETRY_BACKOFF_S))
+    monkeypatch.setattr(lw, "_RUN_DEADLINE", time.monotonic() + lw.DEADLINE_S)
+    seen: list[int] = []
+
+    def fake_sh(args, timeout=90, stdin=None):
+        seen.append(timeout)
+        return (124, "", f"timeout after {timeout}s")
+
+    monkeypatch.setattr(lw, "sh", fake_sh)
+    rc, _out, _err = lw.remote("true")
+
+    assert rc == 124
+    assert len(seen) == lw.RETRY_ATTEMPTS, f"expected {lw.RETRY_ATTEMPTS} rungs, got {seen}"
+    assert min(seen) >= lw.SSH_CONNECT_TIMEOUT_S, f"a rung was issued {min(seen)}s"
+
+
+def test_ssh_connect_timeout_matches_the_floor(lw, monkeypatch):
+    """The floor and the ssh flag are the same number, by construction."""
+    monkeypatch.setattr(lw, "RETRY_BACKOFF_S", tuple(0 for _ in lw.RETRY_BACKOFF_S))
+    monkeypatch.setattr(lw, "_RUN_DEADLINE", time.monotonic() + lw.DEADLINE_S)
+    argv: list[list[str]] = []
+
+    def fake_sh(args, timeout=90, stdin=None):
+        argv.append(list(args))
+        return (0, "ok", "")
+
+    monkeypatch.setattr(lw, "sh", fake_sh)
+    lw.remote("true")
+
+    assert argv, "no ssh invocation recorded"
+    assert f"ConnectTimeout={lw.SSH_CONNECT_TIMEOUT_S}" in argv[0], argv[0]

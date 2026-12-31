@@ -72,7 +72,14 @@ SSH_TARGET = "apps"
 # both are worth another go. A remote command's real exit code is returned
 # immediately, because retrying a genuine failure only hides it.
 RETRY_ATTEMPTS = 3
-RETRY_BACKOFF_S = (2, 5)
+# The backoff must leave room for the LAST rung too. Measured 2026-12-31
+# 10:15:51Z (#189): with (2, 5) the three rungs demand 3*6 + 2 + 5 = 25 s against
+# the 22 s run-wide budget below, so the third was allocated 22 - 19 = 3.0 s —
+# BELOW ssh's own ConnectTimeout — and could never complete a handshake. It was
+# issued anyway and the watch reported BLIND on a store that held zero
+# unmoderated rows. (1, 2) leaves the last rung 22 - 15 = 7 s, so all three fit
+# (3*6 + 1 + 2 = 21 s).
+RETRY_BACKOFF_S = (1, 2)
 
 # Wall-clock budget. The cron trigger that runs this script is hard-capped at 30 s
 # by the harness (opencrabs `TriggerRunner::default`, src/cron/trigger.rs:88) and
@@ -85,6 +92,13 @@ RETRY_BACKOFF_S = (2, 5)
 # unmoderated rows.
 REMOTE_TIMEOUT_S = 6
 DEADLINE_S = 22.0
+
+# ssh abandons its own handshake after this many seconds, so a `sh()` timeout
+# below it can only ever end in rc=124 — a rung that is dead on arrival. A rung
+# whose remaining budget is under the floor is SKIPPED, never issued with a stub
+# budget (their `timeout after 3s` in the error is `int(budget)` at :191).
+SSH_CONNECT_TIMEOUT_S = 5
+MIN_RUNG_S = SSH_CONNECT_TIMEOUT_S
 
 # Set once in main(); every remote() call draws from this single budget.
 _RUN_DEADLINE: float | None = None
@@ -178,15 +192,28 @@ def remote(script: str, timeout: int = REMOTE_TIMEOUT_S, stdin: str | None = Non
 
     The whole retry ladder is bounded by ``DEADLINE_S`` so the script cannot
     outlive the harness trigger cap (30 s) and be failed OPEN.
+
+    A rung whose remaining budget is below ``MIN_RUNG_S`` is skipped rather than
+    issued: an ssh invocation with less than its own ConnectTimeout cannot
+    finish a handshake, so a sub-floor rung is a guaranteed rc=124 that
+    manufactures a BLIND verdict (#189).
     """
-    last: tuple[int, str, str] = (255, "", "no attempt made")
+    last: tuple[int, str, str] = (124, "", f"run-wide deadline {DEADLINE_S:.0f}s exhausted")
     deadline = _RUN_DEADLINE if _RUN_DEADLINE is not None else time.monotonic() + DEADLINE_S
     for attempt in range(RETRY_ATTEMPTS):
         budget = min(timeout, deadline - time.monotonic())
-        if budget < 1.0:
-            return 124, "", f"run-wide deadline {DEADLINE_S:.0f}s exhausted"
+        if budget < MIN_RUNG_S:
+            break
         rc, out, err = sh(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_TARGET, script],
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                f"ConnectTimeout={SSH_CONNECT_TIMEOUT_S}",
+                SSH_TARGET,
+                script,
+            ],
             timeout=int(budget),
             stdin=stdin,
         )
@@ -212,7 +239,7 @@ def read_losses(window_min: int, lag_min: int) -> tuple[str | None, int | None, 
     if rc != 0:
         leg = "ssh transport" if rc == 255 else ("ssh timeout" if rc == 124 else "psql")
         raise RuntimeError(
-            f"{leg} rc={rc} after {RETRY_ATTEMPTS} attempt(s): {(err or out).strip()[:300]}"
+            f"{leg} rc={rc} after up to {RETRY_ATTEMPTS} attempt(s): {(err or out).strip()[:300]}"
         )
 
     rows: list[dict] = []
